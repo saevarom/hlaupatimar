@@ -163,7 +163,7 @@ class ScrapingService:
         
         # If result already existed, optionally update fields
         if not result_created:
-            # Update fields if they're different (e.g., better bib number)
+            # Refresh mutable fields so repeated scrapes can fill in partial live results.
             updated = False
             if normalized_data.get('bib_number', '') and not result.bib_number:
                 result.bib_number = normalized_data.get('bib_number', '')
@@ -171,11 +171,17 @@ class ScrapingService:
             if normalized_data.get('club', '') and not result.club:
                 result.club = normalized_data.get('club', '')
                 updated = True
+            if normalized_data.get('finish_time') and result.finish_time != normalized_data.get('finish_time'):
+                result.finish_time = normalized_data.get('finish_time')
+                updated = True
             if normalized_data.get('status') and result.status != normalized_data.get('status'):
                 result.status = normalized_data.get('status')
                 updated = True
             if normalized_data.get('chip_time') and result.chip_time != normalized_data.get('chip_time'):
                 result.chip_time = normalized_data.get('chip_time')
+                updated = True
+            if result.time_behind != normalized_data.get('time_behind'):
+                result.time_behind = normalized_data.get('time_behind')
                 updated = True
             if updated:
                 result.save()

@@ -7,10 +7,13 @@ storing them as Result records with runner information, times, and splits.
 """
 
 import logging
+from datetime import timedelta
+
 import requests
 from bs4 import BeautifulSoup
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from races.models import Race, Result
 from races.services import ScrapingService
@@ -58,6 +61,15 @@ class Command(BaseCommand):
             action='store_true',
             help='Include races that previously had server errors (500, 404, etc.)'
         )
+        parser.add_argument(
+            '--refresh-recent-days',
+            type=int,
+            default=1,
+            help=(
+                'Also revisit races on or after today minus N days even when they '
+                'already have results. Default: 1'
+            ),
+        )
 
     def handle(self, *args, **options):
         self.verbosity = options.get('verbosity', 1)
@@ -66,6 +78,7 @@ class Command(BaseCommand):
         self.force_refresh = options.get('force_refresh', False)
         self.cache_html = not options.get('no_cache_html', False)  # Cache by default
         self.include_server_errors = options.get('include_server_errors', False)
+        self.refresh_recent_days = max(options.get('refresh_recent_days', 1), 0)
         self.service = ScrapingService()
         
         if self.verbosity >= 1:
@@ -97,7 +110,10 @@ class Command(BaseCommand):
             if self.overwrite:
                 races = Race.objects.all()
             else:
-                races = Race.objects.filter(results__isnull=True).distinct()
+                recent_cutoff = self._recent_refresh_cutoff()
+                races = Race.objects.filter(
+                    Q(results__isnull=True) | Q(date__gte=recent_cutoff)
+                ).distinct()
         
         # Filter out races with server errors unless explicitly included
         if not self.include_server_errors and not options.get('race_ids'):
@@ -126,6 +142,9 @@ class Command(BaseCommand):
             races = races[:options['limit']]
         
         return races
+
+    def _recent_refresh_cutoff(self):
+        return timezone.localdate() - timedelta(days=self.refresh_recent_days)
 
     def _show_dry_run_info(self, races):
         """Show what would be processed in a dry run"""
