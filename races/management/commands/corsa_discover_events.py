@@ -6,7 +6,7 @@ and saves them as Event records in the database. Each event can contain
 multiple race categories.
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from races.services import ScrapingService
 from races.corsa_scraper import CorsaScrapingError
@@ -68,9 +68,8 @@ class Command(BaseCommand):
         if limit:
             self.stdout.write(f"📊 LIMIT: Processing maximum {limit} events")
 
+        service = ScrapingService()
         try:
-            service = ScrapingService()
-            
             if dry_run:
                 # In dry run mode, just discover and display events
                 scraper = service.corsa_scraper
@@ -108,15 +107,16 @@ class Command(BaseCommand):
                     )
 
         except CorsaScrapingError as e:
-            self.stdout.write(
-                self.style.ERROR(f"❌ Corsa scraping failed: {e}")
-            )
-            return
+            # CommandError exits non-zero so cron/scripts notice the failure.
+            raise CommandError(f"Corsa scraping failed: {e}")
+        except CommandError:
+            raise
         except Exception as e:
-            self.stdout.write(
-                self.style.ERROR(f"❌ Unexpected error: {e}")
-            )
-            return
+            raise CommandError(f"Unexpected error during corsa discovery: {e}")
+        finally:
+            # Stop the headless browser; a lingering playwright event loop breaks
+            # Django's connection cleanup with SynchronousOnlyOperation.
+            service.corsa_scraper.close()
 
         self.stdout.write(
             self.style.SUCCESS("🎉 Corsa event discovery completed successfully!")

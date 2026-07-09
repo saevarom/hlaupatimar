@@ -84,18 +84,23 @@ class Command(BaseCommand):
         if self.verbosity >= 1:
             self.stdout.write("Starting race results processing...")
         
-        # Determine which races to process
-        races_to_process = self._get_races_to_process(options)
-        
-        if self.dry_run:
-            self._show_dry_run_info(races_to_process)
-            return
-        
-        # Process races
-        self._process_races(races_to_process)
-        
-        if self.verbosity >= 1:
-            self._show_final_statistics()
+        try:
+            # Determine which races to process
+            races_to_process = self._get_races_to_process(options)
+
+            if self.dry_run:
+                self._show_dry_run_info(races_to_process)
+                return
+
+            # Process races
+            self._process_races(races_to_process)
+
+            if self.verbosity >= 1:
+                self._show_final_statistics()
+        finally:
+            # Stop the headless browser; a lingering playwright event loop breaks
+            # Django's connection cleanup with SynchronousOnlyOperation.
+            self.service.corsa_scraper.close()
 
     def _get_races_to_process(self, options):
         """Get the list of races to process based on command options"""
@@ -212,12 +217,36 @@ class Command(BaseCommand):
                         if self.verbosity >= 2:
                             self.stdout.write(f"    Deleted {existing_count} existing results")
                 
+                if race.source == 'corsa.is':
+                    # Corsa results come from a single page with explicit per-participant
+                    # gender — no per-gender URLs, and forcing a gender would corrupt data.
+                    result_stats = self._process_corsa_race(race, results_url)
+                    race_total_saved += result_stats['saved']
+                    race_total_scraped += result_stats['scraped']
+                    race_total_errors += result_stats['errors']
+
+                    success_count += 1
+                    total_results_saved += race_total_saved
+
+                    if self.verbosity >= 2:
+                        self.stdout.write(
+                            self.style.SUCCESS(
+                                f"  ✓ Saved {race_total_saved} results total "
+                                f"(scraped: {race_total_scraped}, errors: {race_total_errors})"
+                            )
+                        )
+
+                    if race.results_url != results_url:
+                        race.results_url = results_url
+                        race.save()
+                    continue
+
                 # Process both male and female results by modifying the URL parameter
                 gender_categories = [
                     ('male', 'cat=m'),
                     ('female', 'cat=f')
                 ]
-                
+
                 for gender_name, cat_param in gender_categories:
                     # Create gender-specific URL by replacing cat=overall with the gender category
                     if 'cat=overall' in results_url:
@@ -293,6 +322,11 @@ class Command(BaseCommand):
                 )
 
     def _build_results_url(self, race):
+        # Corsa races have their own URL scheme (results.corsa.is/<slug>/<id>/overall)
+        if race.source == 'corsa.is':
+            corsa_url = race.results_url or race.source_url or race.event.url
+            return self.service.corsa_scraper.normalize_race_results_url(corsa_url)
+
         """Build the results URL for a race"""
         # Check if race already has a results_url
         if race.results_url:
@@ -381,11 +415,50 @@ class Command(BaseCommand):
             # Fallback to original URL
             return event_url
 
-    def _fetch_results_page(self, url, race=None):
+    def _process_corsa_race(self, race, results_url):
+        """Process a corsa race: one fetch, one pass, participant genders from the data."""
+        empty = {'saved': 0, 'scraped': 0, 'errors': 0}
+
+        html_content = self._fetch_results_page(results_url, race=race)
+        if not html_content:
+            if self.verbosity >= 2:
+                self.stdout.write(
+                    self.style.WARNING("    Skipping: Could not fetch results page")
+                )
+            return empty
+
+        result_stats = self.service.scrape_and_save_race_results(
+            html_content,
+            race.id,
+            overwrite=False,
+            gender=None,
+            skip_existing_check=True,
+        )
+
+        # Races cached before the results.corsa.is redesign hold a useless app
+        # shell; if nothing was scraped from cache, retry once with a fresh fetch.
+        if result_stats['scraped'] == 0 and not self.force_refresh:
+            html_content = self._fetch_results_page(results_url, race=race, force_refresh=True)
+            if html_content:
+                result_stats = self.service.scrape_and_save_race_results(
+                    html_content,
+                    race.id,
+                    overwrite=False,
+                    gender=None,
+                    skip_existing_check=True,
+                )
+
+        return result_stats
+
+    def _fetch_results_page(self, url, race=None, force_refresh=None):
         """Fetch the HTML content of a results page with caching support"""
         try:
-            # Use the appropriate scraper based on race source
-            service = ScrapingService()
+            if force_refresh is None:
+                force_refresh = self.force_refresh
+
+            # Use the appropriate scraper based on race source (shared service so
+            # the corsa scraper reuses one headless browser across fetches)
+            service = self.service
             scraper = service.get_scraper(race.source if race else 'timataka.net')
 
             # A single Race.cached_html cannot safely cache multiple category pages
@@ -398,10 +471,14 @@ class Command(BaseCommand):
 
             if use_race_cache:
                 html_content = scraper._fetch_html_with_cache(
-                    url, 
-                    cache_obj=race, 
-                    force_refresh=self.force_refresh
+                    url,
+                    cache_obj=race,
+                    force_refresh=force_refresh
                 )
+            elif race and race.source == 'corsa.is':
+                # corsa.is blocks plain HTTP clients (Vercel bot protection);
+                # the corsa scraper falls back to a headless browser as needed.
+                html_content = scraper._fetch_html_with_cache(url, cache_obj=None)
             else:
                 # Fetch without caching - need to make the request manually
                 import requests

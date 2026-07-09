@@ -1,4 +1,7 @@
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import requests
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional, Tuple
@@ -17,19 +20,31 @@ class CorsaScrapingError(Exception):
     pass
 
 
+# corsa.is sits behind Vercel bot protection: plain HTTP clients get an HTTP 429
+# challenge page regardless of headers (TLS fingerprinting), so blocked fetches
+# must be retried through a real headless browser.
+CHALLENGE_MARKER = "Vercel Security Checkpoint"
+
+
 class CorsaScraper:
     """
     Scraper for Corsa.is race pages.
-    
+
     Extracts race information from HTML content including:
     - Main race name and date
     - Multiple race distances/categories
     - Race results with times and participant info
     """
-    
+
     def __init__(self):
         self.base_url = "https://www.corsa.is"
         self.results_url = "https://www.corsa.is/results"
+        # Race pages moved to a separate Next.js app on this subdomain;
+        # the old www.corsa.is/<slug>/<id> URLs return 404.
+        self.results_base_url = "https://results.corsa.is"
+        self._playwright = None
+        self._browser = None
+        self._browser_executor = None
         self.race_type_mapping = {
             'marathon': 'marathon',
             'half marathon': 'half_marathon',
@@ -37,6 +52,96 @@ class CorsaScraper:
             'skemmtiskokk': 'other',  # Icelandic for fun run
             'ultra': 'ultra',
         }
+
+    def close(self):
+        """Shut down the headless browser and its worker thread if started."""
+        if self._browser_executor is not None:
+            try:
+                self._browser_executor.submit(self._close_browser_in_thread).result(timeout=30)
+            except Exception:
+                pass
+            self._browser_executor.shutdown(wait=True)
+            self._browser_executor = None
+
+    def _fetch_html_with_browser(self, url: str, timeout_seconds: int = 90) -> str:
+        """
+        Fetch a corsa.is page through headless Chromium, waiting for the Vercel
+        security checkpoint to clear and client-side rendering to finish.
+
+        Playwright's sync API runs an asyncio loop in its calling thread, which
+        would make Django's ORM refuse further main-thread queries ("async
+        context"). All browser work therefore runs on a dedicated worker thread.
+        """
+        if self._browser_executor is None:
+            self._browser_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix='corsa-browser'
+            )
+        future = self._browser_executor.submit(
+            self._fetch_html_in_browser_thread, url, timeout_seconds
+        )
+        return future.result()
+
+    # --- The methods below run only on the browser worker thread ---
+
+    def _get_browser(self):
+        """Lazily start a shared headless Chromium instance."""
+        if self._browser is None:
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError as e:
+                raise CorsaScrapingError(
+                    "playwright is required to fetch corsa.is pages (Vercel bot "
+                    "protection blocks plain HTTP clients). Install it and run "
+                    "'playwright install chromium'."
+                ) from e
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+            )
+        return self._browser
+
+    def _close_browser_in_thread(self):
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
+        if self._playwright is not None:
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None
+
+    def _fetch_html_in_browser_thread(self, url: str, timeout_seconds: int) -> str:
+        logger.info(f"Fetching via headless browser: {url}")
+        browser = self._get_browser()
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
+
+            # The checkpoint page runs a JS challenge and then reloads the real page.
+            deadline = time.monotonic() + timeout_seconds
+            while CHALLENGE_MARKER in (page.title() or ""):
+                if time.monotonic() > deadline:
+                    raise CorsaScrapingError(f"Security checkpoint did not clear for {url}")
+                page.wait_for_timeout(1000)
+
+            try:
+                page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception:
+                # Analytics beacons can keep the network busy; use what has rendered.
+                pass
+
+            html_content = page.content()
+            if CHALLENGE_MARKER in html_content:
+                raise CorsaScrapingError(f"Security checkpoint did not clear for {url}")
+            return html_content
+        finally:
+            context.close()
 
     def _fetch_html_with_cache(self, url: str, cache_obj=None, force_refresh: bool = False) -> str:
         """
@@ -67,8 +172,11 @@ class CorsaScraper:
                 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
             }
             response = requests.get(url, timeout=30, headers=headers)
-            response.raise_for_status()
-            html_content = response.text
+            if response.status_code == 429 or CHALLENGE_MARKER in response.text:
+                html_content = self._fetch_html_with_browser(url)
+            else:
+                response.raise_for_status()
+                html_content = response.text
             
             # Update cache if cache object is provided
             if cache_obj:
@@ -109,6 +217,14 @@ class CorsaScraper:
             else:
                 logger.error(f"Failed to fetch {url} and no cache available: {str(e)}")
                 raise CorsaScrapingError(f"Failed to fetch {url}: {str(e)}")
+        except Exception as e:
+            # Browser-based fetch failures (checkpoint not clearing, playwright errors)
+            if cache_obj and cache_obj.cached_html:
+                logger.warning(f"Browser fetch failed for {url}, using cached content: {str(e)}")
+                return cache_obj.cached_html
+            if isinstance(e, CorsaScrapingError):
+                raise
+            raise CorsaScrapingError(f"Failed to fetch {url}: {str(e)}")
 
     def discover_events_from_results_page(self, force_refresh: bool = False) -> List[Dict]:
         """
@@ -129,13 +245,21 @@ class CorsaScraper:
         try:
             # Fetch the main corsa.is results page
             html_content = self._fetch_html_with_cache(self.results_url, cache_obj=None, force_refresh=force_refresh)
-            
+
             soup = BeautifulSoup(html_content, 'lxml')
             events = []
-            
+
             # Match CSS module classes by stable fragments instead of full hashed names.
             event_containers = soup.select('div[class*="CategoryList"][class*="list__container"]')
-            
+
+            if not event_containers:
+                # The server HTML keeps the event list inside Next.js streaming
+                # scripts; the DOM only materializes client-side. Render it.
+                logger.info("No event containers in raw HTML; rendering results page in headless browser")
+                html_content = self._fetch_html_with_browser(self.results_url)
+                soup = BeautifulSoup(html_content, 'lxml')
+                event_containers = soup.select('div[class*="CategoryList"][class*="list__container"]')
+
             for container in event_containers:
                 event_data = self._extract_event_from_container(container)
                 if event_data:
@@ -183,7 +307,8 @@ class CorsaScraper:
                 if not href:
                     continue
 
-                race_url = urljoin(self.base_url, href)
+                # Relative race hrefs resolve to the results app subdomain, not www.
+                race_url = urljoin(self.results_base_url, href) if href.startswith('/') else urljoin(self.base_url, href)
                 if race_url in seen_urls:
                     continue
                 seen_urls.add(race_url)
@@ -319,20 +444,49 @@ class CorsaScraper:
         
         return None
 
+    def normalize_race_results_url(self, url: str) -> str:
+        """
+        Normalize a corsa race URL to the page that actually embeds results.
+
+        Race pages moved from www.corsa.is/<slug>/<id> to
+        results.corsa.is/<slug>/<id>, and the participants payload is only
+        embedded on the /overall category sub-page.
+        """
+        if not url:
+            return url
+
+        normalized = url.strip().split('#')[0].split('?')[0].rstrip('/')
+        normalized = re.sub(
+            r'^https?://(?:www\.)?corsa\.is/',
+            f'{self.results_base_url}/',
+            normalized,
+        )
+        # Oldest stored URLs used /<slug>/results/<id>; the race id now follows
+        # the slug directly.
+        normalized = re.sub(
+            rf'^({re.escape(self.results_base_url)}/[^/]+)/results/(\d+)$',
+            r'\1/\2',
+            normalized,
+        )
+        if re.match(rf'^{re.escape(self.results_base_url)}/[^/]+/\d+$', normalized):
+            normalized = f'{normalized}/overall'
+        return normalized
+
     def scrape_race_results_from_url(self, race_url: str, race_obj=None, force_refresh: bool = False) -> List[Dict]:
         """
         Scrape race results from a specific corsa.is race results URL.
-        
+
         Args:
             race_url: URL to the specific race results page
             race_obj: Race model instance for caching (optional)
             force_refresh: If True, always fetch from web and update cache
-            
+
         Returns:
             List of result dictionaries
         """
         try:
             # Fetch HTML with caching
+            race_url = self.normalize_race_results_url(race_url)
             html_content = self._fetch_html_with_cache(race_url, race_obj, force_refresh)
             
             # Parse results from HTML
@@ -437,23 +591,31 @@ class CorsaScraper:
         if not isinstance(participants, list):
             return []
 
+        def _time_ms_to_seconds(value):
+            # Newer corsa pages ship gunTime/chipTime as arrays of split times
+            # in milliseconds (finish = last element); older ones as a single int.
+            if isinstance(value, list):
+                value = value[-1] if value else None
+            try:
+                return (float(value) / 1000.0) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+
         results = []
         for participant in participants:
             if not isinstance(participant, dict):
                 continue
 
-            gun_time_ms = participant.get('gunTime')
-            chip_time_ms = participant.get('chipTime')
-
-            try:
-                gun_time_seconds = (float(gun_time_ms) / 1000.0) if gun_time_ms is not None else None
-            except (TypeError, ValueError):
+            status = participant.get('status')
+            status_key = re.sub(r'[^a-z]', '', str(status or '').lower())
+            if status_key in {'didnotfinish', 'dnf', 'didnotstart', 'dns', 'disqualified', 'dq', 'dsq'}:
+                # Non-finishers only have partial split times; reporting the last
+                # checkpoint as a finish time would rank them ahead of the winner.
                 gun_time_seconds = None
-
-            try:
-                chip_time_seconds = (float(chip_time_ms) / 1000.0) if chip_time_ms is not None else None
-            except (TypeError, ValueError):
                 chip_time_seconds = None
+            else:
+                gun_time_seconds = _time_ms_to_seconds(participant.get('gunTime'))
+                chip_time_seconds = _time_ms_to_seconds(participant.get('chipTime'))
 
             rank_raw = participant.get('rankOverall')
             try:
@@ -471,6 +633,7 @@ class CorsaScraper:
                 'participant_id': str(participant.get('id', '') or ''),
                 'status': participant.get('status'),
                 'progress': participant.get('progress'),
+                'birthyear': participant.get('birthyear'),
             }
 
             if result['name']:

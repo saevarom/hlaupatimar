@@ -20,5 +20,9 @@ RUN apt-get update \
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Headless Chromium for scraping corsa.is (behind Vercel bot protection)
+RUN playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy project
 COPY . /app/

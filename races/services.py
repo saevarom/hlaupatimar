@@ -269,7 +269,7 @@ class ScrapingService:
                 'time_behind': result_data.get('behind_time'),
                 'status': normalized_status,
                 'gender': gender_code,
-                'year': result_data.get('age'),  # Corsa might have age instead of birth year
+                'year': result_data.get('birthyear') or result_data.get('age'),
                 'rank': result_data.get('rank_overall', result_data.get('rank', 0)),
             }
         else:
