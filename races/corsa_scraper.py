@@ -95,10 +95,19 @@ class CorsaScraper:
                     "'playwright install chromium'."
                 ) from e
             self._playwright = sync_playwright().start()
-            self._browser = self._playwright.chromium.launch(
-                headless=True,
-                args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
-            )
+            launch_kwargs = {
+                'headless': True,
+                'args': ["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+            }
+            try:
+                # Full Chromium in new-headless mode: reports a genuine Chrome
+                # user agent, unlike the default headless shell ("HeadlessChrome")
+                # which the bot challenge rejects from datacenter IPs.
+                self._browser = self._playwright.chromium.launch(
+                    channel='chromium', **launch_kwargs
+                )
+            except Exception:
+                self._browser = self._playwright.chromium.launch(**launch_kwargs)
         return self._browser
 
     def _close_browser_in_thread(self):
@@ -118,7 +127,17 @@ class CorsaScraper:
     def _fetch_html_in_browser_thread(self, url: str, timeout_seconds: int) -> str:
         logger.info(f"Fetching via headless browser: {url}")
         browser = self._get_browser()
-        context = browser.new_context()
+        # Chromium reports "HeadlessChrome" in headless mode, which bot
+        # challenges reject from low-reputation IPs; present the regular brand.
+        chrome_version = browser.version.split('.')[0]
+        context = browser.new_context(
+            user_agent=(
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                f'(KHTML, like Gecko) Chrome/{chrome_version}.0.0.0 Safari/537.36'
+            ),
+            viewport={'width': 1440, 'height': 900},
+            locale='en-US',
+        )
         try:
             page = context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
