@@ -1135,6 +1135,7 @@ def get_runner_detail(request, runner_id: str):
                 'surface_type': result.race.surface_type,
                 'location': result.race.location,
                 'finish_time': result.finish_time,
+                'chip_time': result.chip_time,
                 'status': result.status,
                 'bib_number': result.bib_number,
                 'club': result.club,

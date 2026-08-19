@@ -41,6 +41,7 @@ class RaceHistorySchema(Schema):
     surface_type: str = "unknown"
     location: str
     finish_time: timedelta
+    chip_time: Optional[timedelta] = None
     status: str
     bib_number: Optional[str] = None
     club: Optional[str] = None

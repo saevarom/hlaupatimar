@@ -237,6 +237,11 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
     [runner, ultraOnly]
   );
 
+  const hasChipTimes = useMemo(
+    () => allResults.some((race) => race.chip_time),
+    [allResults]
+  );
+
   const splitsByRaceKey = useMemo(() => {
     const map = new Map();
     (runner?.race_history ?? []).forEach((race) => {
@@ -421,6 +426,7 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
               <th>Yfirborð</th>
               <th>Vegalengd</th>
               <th className="time-col">Tími</th>
+              {hasChipTimes ? <th className="time-col">Flögutími</th> : null}
               <th>Millitímar</th>
               <th>Staða</th>
             </tr>
@@ -445,6 +451,9 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
                 <td>{normalizeSurfaceType(race.surface_type).label}</td>
                 <td>{race.distance_km ? `${race.distance_km} km` : "-"}</td>
                 <td className="time-col">{birtaTimaEfLokid(race.finish_time, race.status)}</td>
+                {hasChipTimes ? (
+                  <td className="time-col">{birtaTimaEfLokid(race.chip_time, race.status)}</td>
+                ) : null}
                 <td><SplitsCell splits={race.splits} /></td>
                 <td>{birtaStodu(race.status)}</td>
               </tr>

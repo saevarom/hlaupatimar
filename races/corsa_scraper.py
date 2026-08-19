@@ -627,7 +627,12 @@ class CorsaScraper:
 
             status = participant.get('status')
             status_key = re.sub(r'[^a-z]', '', str(status or '').lower())
-            if status_key in {'didnotfinish', 'dnf', 'didnotstart', 'dns', 'disqualified', 'dq', 'dsq'}:
+            if status_key in {'didnotstart', 'dns'}:
+                # Corsa publishes full start lists (everyone "DidNotStart")
+                # before and during races; storing them floods results with
+                # placeholder rows.
+                continue
+            if status_key in {'didnotfinish', 'dnf', 'disqualified', 'dq', 'dsq'}:
                 # Non-finishers only have partial split times; reporting the last
                 # checkpoint as a finish time would rank them ahead of the winner.
                 gun_time_seconds = None

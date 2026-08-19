@@ -404,6 +404,11 @@ export default function RacePage({
       focused === String(row.runner_stable_id || "");
   }, [focusedRunnerId]);
 
+  const hasChipTimes = useMemo(
+    () => results.some((row) => row.chip_time),
+    [results]
+  );
+
   useEffect(() => {
     const focused = String(focusedRunnerId || "").trim();
     if (!focused || loading || !results.length) {
@@ -1159,6 +1164,7 @@ export default function RacePage({
               <th>Fæðingarár</th>
               <th>Félag</th>
               <th className="time-col">Tími</th>
+              {hasChipTimes ? <th className="time-col">Flögutími</th> : null}
               <th className="time-col">Á eftir</th>
               <th>Millitímar</th>
               <th>Staða</th>
@@ -1188,6 +1194,9 @@ export default function RacePage({
                   <td>{row.birth_year ?? "-"}</td>
                   <td>{row.club || "-"}</td>
                   <td className="time-col">{birtaTimaEfLokid(row.finish_time, row.status)}</td>
+                  {hasChipTimes ? (
+                    <td className="time-col">{birtaTimaEfLokid(row.chip_time, row.status)}</td>
+                  ) : null}
                   <td className="time-col">{birtaTimaEfLokid(row.time_behind, row.status)}</td>
                   <td><SplitsCell splits={row.splits} /></td>
                   <td>{birtaStodu(row.status)}</td>
