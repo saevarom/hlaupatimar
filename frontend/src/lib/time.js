@@ -88,6 +88,65 @@ export function formatDuration(value) {
   return formatSecondsToDuration(seconds);
 }
 
+function parseDateValue(value) {
+  if (!value) {
+    return null;
+  }
+  const isoDateMatch = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDateMatch) {
+    const [, year, month, day] = isoDateMatch;
+    return { year: Number(year), month: Number(month), day: Number(day) };
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() };
+}
+
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
+// "15.08"
+export function formatDateDayMonth(value) {
+  const parts = parseDateValue(value);
+  if (!parts) {
+    return value ? String(value) : "-";
+  }
+  return `${pad2(parts.day)}.${pad2(parts.month)}`;
+}
+
+// "15.08.26"
+export function formatDateShort(value) {
+  const parts = parseDateValue(value);
+  if (!parts) {
+    return value ? String(value) : "-";
+  }
+  return `${pad2(parts.day)}.${pad2(parts.month)}.${pad2(parts.year % 100)}`;
+}
+
+// "23.08.2025"
+export function formatDateFull(value) {
+  const parts = parseDateValue(value);
+  if (!parts) {
+    return value ? String(value) : "-";
+  }
+  return `${pad2(parts.day)}.${pad2(parts.month)}.${parts.year}`;
+}
+
+const WEEKDAY_ABBREVIATIONS = ["SUN", "MÁN", "ÞRI", "MIÐ", "FIM", "FÖS", "LAU"];
+
+// "22.08 · LAU"
+export function formatDateWithWeekday(value) {
+  const parts = parseDateValue(value);
+  if (!parts) {
+    return value ? String(value) : "-";
+  }
+  const date = new Date(parts.year, parts.month - 1, parts.day);
+  return `${pad2(parts.day)}.${pad2(parts.month)} · ${WEEKDAY_ABBREVIATIONS[date.getDay()]}`;
+}
+
 export function formatIsoDate(value) {
   if (!value) {
     return "-";

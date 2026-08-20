@@ -238,36 +238,30 @@ export default function TrendChart({ points, title }) {
   }
 
   return (
-    <figure className="trend-chart enter-up">
-      <figcaption>{title}</figcaption>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title} onMouseLeave={hideTooltip}>
-        <defs>
-          <linearGradient id="runner-trend-line" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#4ea6ff" />
-            <stop offset="100%" stopColor="#8ac8ff" />
-          </linearGradient>
-        </defs>
-
+    <div className="trend-chart-wrap">
+      <svg
+        className="tsvg"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={title}
+        onMouseLeave={hideTooltip}
+      >
         {tickValues.map((tick) => {
           const y = scaleY(tick, height, padding, minY, maxY);
           return (
             <g key={tick}>
-              <line x1={padding} y1={y} x2={width - padding} y2={y} />
-              <text x={10} y={y + 5}>
+              <line className="grid" x1={padding} y1={y} x2={width - padding} y2={y} />
+              <text x={6} y={y + 5}>
                 {formatSecondsToDuration(tick)}
               </text>
             </g>
           );
         })}
 
-        {outerBandPath ? (
-          <path className="trend-band trend-band-outer" d={outerBandPath} />
-        ) : null}
-        {innerBandPath ? (
-          <path className="trend-band trend-band-inner" d={innerBandPath} />
-        ) : null}
-        <path className="trend-raw-line" d={rawPath} />
-        <path className="trend-line" d={trendPath} />
+        {outerBandPath ? <path className="band-outer" d={outerBandPath} /> : null}
+        {innerBandPath ? <path className="band-inner" d={innerBandPath} /> : null}
+        <path className="raw" d={rawPath} />
+        <path className="trend" d={trendPath} />
 
         {trendPoints.map((point) => {
           const x = scaleX(point.dateValue, width, padding, minX, maxX);
@@ -277,7 +271,7 @@ export default function TrendChart({ points, title }) {
               <circle
                 cx={x}
                 cy={y}
-                r="4"
+                r="3.5"
                 onMouseMove={(event) => showTooltip(event, point)}
                 onMouseEnter={(event) => showTooltip(event, point)}
               />
@@ -317,6 +311,6 @@ export default function TrendChart({ points, title }) {
           </span>
         </div>
       ) : null}
-    </figure>
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { browseRaces } from "../api";
-import { formatDuration, formatIsoDate } from "../lib/time";
+import { formatDateShort, formatDuration } from "../lib/time";
 
 const PAGE_SIZE = 50;
 const ORDER_OPTIONS = [
@@ -117,7 +117,6 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
   }, [initialBrowse]);
 
   const currentPage = Math.max(1, Math.floor((pageData.offset || 0) / PAGE_SIZE) + 1);
-  const totalPages = Math.max(1, Math.ceil((pageData.total || 0) / PAGE_SIZE));
 
   function updateBrowse(nextFilters, historyMode = "push") {
     onPersistBrowse?.(normalizeBrowseFilters(nextFilters), historyMode);
@@ -154,15 +153,18 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
   }
 
   return (
-    <section className="panel enter-up">
-      <div className="panel-header">
-        <p className="kicker">Öll hlaup</p>
-        <h2>Skoðaðu öll hlaup í tímaröð</h2>
-      </div>
+    <div className="page">
+      <header>
+        <h1 className="page-h1">Öll hlaup í tímaröð</h1>
+        <p className="page-intro">
+          Hraðastuðull er reiknaður fyrir 5 km, 10 km, hálfmaraþon og maraþon á vegi/blönduðu
+          yfirborði. 100 er dæmigert sambærilegt hlaup — lægra er hraðara.
+        </p>
+      </header>
 
-      <form className="race-browse-form" onSubmit={onSubmit}>
-        <div className="race-browse-form-primary">
-          <label>
+      <section className="card browse-filter-card">
+        <form className="browse-filter-form" onSubmit={onSubmit}>
+          <label className="field">
             Nafn eða staður
             <input
               type="search"
@@ -171,7 +173,7 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          <label>
+          <label className="field">
             Ár
             <input
               type="number"
@@ -182,15 +184,7 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               onChange={(event) => setYear(event.target.value)}
             />
           </label>
-          <button type="submit" disabled={loading}>
-            {loading ? "Sæki..." : "Sía"}
-          </button>
-          <button className="ghost" type="button" onClick={clearFilters}>
-            Hreinsa
-          </button>
-        </div>
-        <div className="race-browse-form-secondary">
-          <label>
+          <label className="field">
             Flokkur
             <select
               value={raceType}
@@ -218,7 +212,7 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               ))}
             </select>
           </label>
-          <label>
+          <label className="field">
             Yfirborð
             <select
               value={surfaceType}
@@ -246,7 +240,7 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               ))}
             </select>
           </label>
-          <label>
+          <label className="field">
             Röðun
             <select
               value={order}
@@ -274,125 +268,118 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               ))}
             </select>
           </label>
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={requireSpeedIndex}
-              onChange={(event) => {
-                const nextRequireSpeed = event.target.checked;
-                setRequireSpeedIndex(nextRequireSpeed);
-                updateBrowse(
-                  {
-                    q: query,
-                    year,
-                    raceType,
-                    surfaceType,
-                    requireSpeedIndex: nextRequireSpeed,
-                    order,
-                    page: 1
-                  },
-                  "push"
-                );
-              }}
-            />
-            <span>Sleppa hlaupum án hraðastuðuls</span>
-          </label>
-        </div>
-      </form>
-
-      <div className="browse-summary">
-        <span>{pageData.total} hlaup fundust</span>
-        <span>
-          Síða {currentPage} af {totalPages}
-        </span>
-      </div>
-      <p className="quiet">
-        Hraðastuðull er nú reiknaður fyrir 5 km, 10 km, hálfmaraþon og maraþon á vegi/blönduðu yfirborði.
-        `100` er dæmigert sambærilegt hlaup. Lægra gildi er hraðara, hærra gildi hægara.
-      </p>
+          <button className="btn-primary" type="submit" disabled={loading}>
+            {loading ? "Sæki..." : "Sía"}
+          </button>
+          <button className="btn-secondary btn-secondary-muted" type="button" onClick={clearFilters}>
+            Hreinsa
+          </button>
+        </form>
+        <label className="check-line">
+          <input
+            type="checkbox"
+            checked={requireSpeedIndex}
+            onChange={(event) => {
+              const nextRequireSpeed = event.target.checked;
+              setRequireSpeedIndex(nextRequireSpeed);
+              updateBrowse(
+                {
+                  q: query,
+                  year,
+                  raceType,
+                  surfaceType,
+                  requireSpeedIndex: nextRequireSpeed,
+                  order,
+                  page: 1
+                },
+                "push"
+              );
+            }}
+          />
+          Sleppa hlaupum án hraðastuðuls
+        </label>
+      </section>
 
       {error ? <p className="error">{error}</p> : null}
 
-      <div className="results-table-wrap enter-up latest-races-wrap">
-        <table className="results-table">
-          <thead>
-            <tr>
-              <th>Dagsetning</th>
-              <th className="time-col">Sigurtími</th>
-              <th className="time-col">Hraðastuðull</th>
-              <th>Hlaup</th>
-              <th>Vegalengd</th>
-              <th>Staður</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pageData.items.map((race) => (
-              <tr key={race.id}>
-                <td>{formatIsoDate(race.date)}</td>
-                <td className="time-col">{formatDuration(race.winning_time)}</td>
-                <td className="time-col">
-                  {race.speed_index !== null && race.speed_index !== undefined ? (
-                    <span
-                      className={`speed-index-pill ${
-                        race.speed_index < 100
-                          ? "speed-index-pill-fast"
-                          : race.speed_index > 100
-                            ? "speed-index-pill-slow"
-                            : "speed-index-pill-neutral"
-                      }`}
-                      title={
-                        race.speed_delta_percentage !== null && race.speed_delta_percentage !== undefined
-                          ? `${Math.abs(Number(race.speed_delta_percentage)).toFixed(1)}% ${
+      <section className="card browse-results-card">
+        <div className="table-scroll">
+          <div className="gt-head cols-browse">
+            <span>Dagsetning</span>
+            <span className="ta-r">Sigurtími</span>
+            <span className="ta-r" title="Hraðastuðull">
+              Hraðast.
+            </span>
+            <span>Hlaup</span>
+            <span className="ta-r">Vegalengd</span>
+            <span>Staður</span>
+          </div>
+          {pageData.items.map((race) => (
+            <div className="gt-row cols-browse" key={race.id}>
+              <span className="cell-date">{formatDateShort(race.date)}</span>
+              {race.winning_time ? (
+                <span className="ta-r cell-mono-strong">{formatDuration(race.winning_time)}</span>
+              ) : (
+                <span className="ta-r cell-dash">—</span>
+              )}
+              <span className="ta-r">
+                {race.speed_index !== null && race.speed_index !== undefined ? (
+                  <span
+                    className={`pill ${race.speed_index < 100 ? "pill-fast" : "pill-slow"}`}
+                    title={
+                      race.speed_delta_percentage !== null && race.speed_delta_percentage !== undefined
+                        ? Math.abs(Number(race.speed_delta_percentage)) < 0.05
+                          ? "Dæmigert sambærilegt hlaup"
+                          : `${Math.abs(Number(race.speed_delta_percentage)).toFixed(1)}% ${
                               Number(race.speed_delta_percentage) < 0 ? "hraðara" : "hægara"
                             } en dæmigert sambærilegt hlaup`
-                          : "Ekki tiltækt"
-                      }
-                    >
-                      {Number(race.speed_index).toFixed(1)}
-                    </span>
-                  ) : (
-                    "-"
-                  )}
-                </td>
-                <td>
-                  <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
-                    {race.name}
-                  </button>
-                </td>
-                <td>{race.distance_km ? `${race.distance_km} km` : "-"}</td>
-                <td>{race.location || "-"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                        : "Ekki tiltækt"
+                    }
+                  >
+                    {Number(race.speed_index).toFixed(1)}
+                  </span>
+                ) : (
+                  <span className="cell-dash">—</span>
+                )}
+              </span>
+              <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
+                {race.name}
+              </button>
+              <span className="ta-r cell-mono">
+                {race.distance_km ? `${race.distance_km} km` : "—"}
+              </span>
+              <span className="cell-muted">{race.location || "—"}</span>
+            </div>
+          ))}
+        </div>
         {!loading && !pageData.items.length ? (
           <p className="quiet">Engin hlaup fundust fyrir þessa síu.</p>
         ) : null}
-      </div>
+      </section>
 
       <div className="pagination-row">
         <button
-          className="ghost"
+          className="btn-secondary"
           type="button"
           disabled={loading || !pageData.has_previous}
           onClick={() => goToPage(Math.max(1, currentPage - 1))}
         >
-          Fyrri síða
+          ← Fyrri síða
         </button>
-        <span className="quiet">
+        <span className="pagination-count">
           {pageData.total > 0
-            ? `${pageData.offset + 1}-${Math.min(pageData.offset + pageData.limit, pageData.total)} af ${pageData.total}`
+            ? `${pageData.offset + 1}–${Math.min(pageData.offset + pageData.limit, pageData.total)} af ${pageData.total}`
             : "0 niðurstöður"}
         </span>
         <button
-          className="ghost"
+          className="btn-secondary"
           type="button"
           disabled={loading || !pageData.has_next}
           onClick={() => goToPage(currentPage + 1)}
         >
-          Næsta síða
+          Næsta síða →
         </button>
       </div>
-    </section>
+    </div>
   );
 }

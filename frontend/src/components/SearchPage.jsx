@@ -1,33 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getLatestEvents, searchRaces, searchRunners } from "../api";
-import { formatDuration, formatIsoDate } from "../lib/time";
+import { formatDateDayMonth, formatDateWithWeekday, formatDuration } from "../lib/time";
 
-const RACE_TYPE_OPTIONS = [
-  { value: "", label: "Allir flokkar" },
-  { value: "5k", label: "5 km" },
-  { value: "10k", label: "10 km" },
-  { value: "half_marathon", label: "Hálft maraþon" },
-  { value: "marathon", label: "Maraþon" },
-  { value: "trail", label: "Utanvegahlaup" },
-  { value: "ultra", label: "Ultra" },
-  { value: "other", label: "Annað" }
-];
-
-const SURFACE_OPTIONS = [
-  { value: "", label: "Öll yfirborð" },
-  { value: "road", label: "Vegur" },
-  { value: "trail", label: "Slóði" },
-  { value: "mixed", label: "Blandað" },
-  { value: "unknown", label: "Óþekkt" }
-];
-
-const RACE_ORDER_OPTIONS = [
-  { value: "date_desc", label: "Nýjust fyrst" },
-  { value: "date_asc", label: "Elst fyrst" },
-  { value: "winning_fastest", label: "Stysti sigurtími fyrst" },
-  { value: "winning_slowest", label: "Lengsti sigurtími fyrst" },
-  { value: "speed_fastest", label: "Lægsti hraðastuðull fyrst" },
-  { value: "speed_slowest", label: "Hæsti hraðastuðull fyrst" }
+const GENDER_SEGMENTS = [
+  { value: "", label: "Öll" },
+  { value: "F", label: "Konur" },
+  { value: "M", label: "Karlar" }
 ];
 
 function birtaKyn(gender) {
@@ -38,33 +16,6 @@ function birtaKyn(gender) {
     return "Karl";
   }
   return "-";
-}
-
-function renderSpeedIndex(race) {
-  if (race.speed_index === null || race.speed_index === undefined) {
-    return "-";
-  }
-
-  return (
-    <span
-      className={`speed-index-pill ${
-        race.speed_index < 100
-          ? "speed-index-pill-fast"
-          : race.speed_index > 100
-            ? "speed-index-pill-slow"
-            : "speed-index-pill-neutral"
-      }`}
-      title={
-        race.speed_delta_percentage !== null && race.speed_delta_percentage !== undefined
-          ? `${Math.abs(Number(race.speed_delta_percentage)).toFixed(1)}% ${
-              Number(race.speed_delta_percentage) < 0 ? "hraðara" : "hægara"
-            } en dæmigert sambærilegt hlaup`
-          : "Ekki tiltækt"
-      }
-    >
-      {Number(race.speed_index).toFixed(1)}
-    </span>
-  );
 }
 
 export default function SearchPage({
@@ -404,291 +355,219 @@ export default function SearchPage({
   );
 
   return (
-    <section className="panel enter-up">
-      <div className="panel-header">
-        <p className="kicker">Leit að hlaupurum</p>
-        <h2>Finndu hlaupara og skoðaðu úrslit yfir tíma</h2>
-      </div>
+    <div className="page page-home">
+      <header className="home-header">
+        <h1 className="page-h1 page-h1-hero">Finndu hlaupara og skoðaðu úrslit yfir tíma</h1>
+      </header>
 
-      <form className="search-form" onSubmit={onSubmit}>
-        <label>
-          Nafn
-          <input
-            type="search"
-            placeholder="Prófaðu: Anna, Jón, Guðrún..."
-            value={q}
-            onChange={(event) => setQ(event.target.value)}
-          />
-        </label>
-
-        <label>
-          Kyn
-          <select value={gender} onChange={(event) => setGender(event.target.value)}>
-            <option value="">Öll</option>
-            <option value="F">Kona</option>
-            <option value="M">Karl</option>
-          </select>
-        </label>
-
-        <label>
-          Fæðingarár
-          <input
-            type="number"
-            min="1900"
-            max="2026"
-            placeholder="1988"
-            value={birthYear}
-            onChange={(event) => setBirthYear(event.target.value)}
-          />
-        </label>
-
-        <button type="submit" disabled={!canSearch || loading}>
-          {loading ? "Leita..." : "Leita"}
-        </button>
-      </form>
-
-      {error ? <p className="error">{error}</p> : null}
-
-      {!hasSearched ? (
-        <p className="quiet">Leitaðu eftir nafni, kyni eða fæðingarári.</p>
-      ) : (
-        <div className="results-table-wrap">
-          <table className="results-table">
-            <thead>
-              <tr>
-                <th>Nafn</th>
-                <th title="Fæðingarár">F.ár</th>
-                <th>Kyn</th>
-                <th>Hlaup</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.map((runner) => {
-                const runnerKey = runner.stable_id || runner.id;
-                return (
-                  <tr key={runnerKey}>
-                    <td>
-                      <button
-                        className="link-button"
-                        onClick={() => onSelectRunner(runnerKey)}
-                        type="button"
-                      >
-                        {runner.name}
-                      </button>
-                    </td>
-                    <td>{runner.birth_year ?? "-"}</td>
-                    <td>{birtaKyn(runner.gender)}</td>
-                    <td>{runner.total_races}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {hasSearched && !loading && results.length === 0 ? (
-            <p className="quiet">Enginn hlaupari fannst fyrir þessa leit.</p>
-          ) : null}
-        </div>
-      )}
-
-      <h3 className="section-title">Næstu viðburðir</h3>
-      {latestEventsLoading ? <p className="quiet">Sæki nýjustu viðburði...</p> : null}
-      {latestEventsError ? <p className="error">{latestEventsError}</p> : null}
-      {!latestEventsLoading && !latestEventsError ? (
-        <div className="results-table-wrap enter-up latest-races-wrap">
-          <table className="results-table">
-            <thead>
-              <tr>
-                <th>Dagsetning</th>
-                <th className="time-col">Sigurtími</th>
-                <th>Viðburður</th>
-                <th>Fjöldi hlaupa</th>
-                <th>Staða</th>
-              </tr>
-            </thead>
-            <tbody>
-              {upcomingEvents.map((event) => (
-                <tr key={event.id}>
-                  <td>{formatIsoDate(event.date)}</td>
-                  <td className="time-col">{formatDuration(event.winning_time)}</td>
-                  <td>{event.name}</td>
-                  <td>{event.race_count ?? 0}</td>
-                  <td>{event.has_results ? "Úrslit til" : "Úrslit ekki komin"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!upcomingEvents.length ? (
-            <p className="quiet">Engir væntanlegir viðburðir fundust.</p>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="section-title-row">
-        <h3 className="section-title">Leita að hlaupi</h3>
-        <button
-          className="link-button section-link-button"
-          onClick={() =>
-            onOpenRaceList?.(
-              {
-                q: raceQuery.trim(),
-                raceType,
-                surfaceType: raceSurface,
-                requireSpeedIndex: raceRequireSpeed,
-                order: raceOrder,
-                page: 1
-              },
-              "push"
-            )
-          }
-          type="button"
-        >
-          Sjá öll hlaup
-        </button>
-      </div>
-      <form className="race-search-form" onSubmit={onRaceSubmit}>
-        <div className="race-search-form-primary">
-          <label>
-            Hlaup
+      <section className="card card-pad-lg home-search-card">
+        <form className="home-search-form" onSubmit={onSubmit}>
+          <label className="field">
+            Nafn
             <input
+              type="search"
+              placeholder="Prófaðu: Anna, Jón, Guðrún..."
+              value={q}
+              onChange={(event) => setQ(event.target.value)}
+            />
+          </label>
+
+          <div className="field">
+            Kyn
+            <div className="seg seg-lg">
+              {GENDER_SEGMENTS.map((segment) => (
+                <button
+                  key={segment.value || "all"}
+                  type="button"
+                  className={gender === segment.value ? "seg-active" : ""}
+                  onClick={() => setGender(segment.value)}
+                >
+                  {segment.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="field">
+            Fæðingarár
+            <input
+              type="number"
+              min="1900"
+              max="2026"
+              placeholder="1988"
+              value={birthYear}
+              onChange={(event) => setBirthYear(event.target.value)}
+            />
+          </label>
+
+          <button className="btn-primary" type="submit" disabled={!canSearch || loading}>
+            {loading ? "Leita..." : "Leita"}
+          </button>
+        </form>
+
+        {error ? <p className="error">{error}</p> : null}
+
+        {hasSearched ? (
+          <div className="home-results">
+            <div className="gt-head cols-runners">
+              <span>Nafn</span>
+              <span title="Fæðingarár">F.ár</span>
+              <span>Kyn</span>
+              <span className="ta-r">Hlaup</span>
+              <span />
+            </div>
+            {results.map((runner) => {
+              const runnerKey = runner.stable_id || runner.id;
+              return (
+                <div className="gt-row cols-runners" key={runnerKey}>
+                  <button
+                    className="link-button"
+                    onClick={() => onSelectRunner(runnerKey)}
+                    type="button"
+                  >
+                    {runner.name}
+                  </button>
+                  <span className="cell-mono-md">{runner.birth_year ?? "-"}</span>
+                  <span className="cell-muted">{birtaKyn(runner.gender)}</span>
+                  <span className="ta-r cell-mono-md">{runner.total_races}</span>
+                  <button
+                    className="link-button link-button-accent ta-r"
+                    onClick={() => onSelectRunner(runnerKey)}
+                    type="button"
+                  >
+                    Skoða →
+                  </button>
+                </div>
+              );
+            })}
+            {!loading && results.length === 0 ? (
+              <p className="quiet">Enginn hlaupari fannst fyrir þessa leit.</p>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
+      <div className="home-columns">
+        <section>
+          <div className="section-head">
+            <h2 className="section-h2">Nýjustu úrslit</h2>
+            <button
+              className="section-head-link"
+              onClick={() => onOpenRaceList?.({ page: 1 }, "push")}
+              type="button"
+            >
+              Öll hlaup →
+            </button>
+          </div>
+          {latestEventsLoading ? <p className="quiet">Sæki nýjustu viðburði...</p> : null}
+          {latestEventsError ? <p className="error">{latestEventsError}</p> : null}
+          {!latestEventsLoading && !latestEventsError ? (
+            <div className="latest-list" style={{ marginTop: 14 }}>
+              {recentEvents.slice(0, 10).map((event) => (
+                <div className="gt-row cols-latest" key={event.id}>
+                  <span className="cell-date">{formatDateDayMonth(event.date)}</span>
+                  {event.has_results && event.preview_race_id ? (
+                    <button
+                      className="link-button"
+                      onClick={() => onOpenRace(event.preview_race_id)}
+                      type="button"
+                    >
+                      {event.name}
+                    </button>
+                  ) : (
+                    <span className="link-button" style={{ cursor: "default" }}>
+                      {event.name}
+                    </span>
+                  )}
+                  {event.winning_time ? (
+                    <span className="ta-r cell-mono-strong" style={{ fontSize: 15 }}>
+                      {formatDuration(event.winning_time)}
+                    </span>
+                  ) : (
+                    <span className="ta-r cell-dash">—</span>
+                  )}
+                </div>
+              ))}
+              {!recentEvents.length ? (
+                <p className="quiet">Engin nýleg úrslit fundust.</p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <h2 className="section-h2" style={{ margin: "36px 0 0" }}>
+            Leita að hlaupi
+          </h2>
+          <form className="race-search-form" onSubmit={onRaceSubmit}>
+            <input
+              className="input-on-page"
               type="search"
               placeholder="Prófaðu: Reykjavíkurmaraþon, vetrarhlaup..."
               value={raceQuery}
               onChange={(event) => setRaceQuery(event.target.value)}
+              aria-label="Leita að hlaupi"
             />
-          </label>
-          <button type="submit" disabled={!canSearchRaces || raceLoading}>
-            {raceLoading ? "Leita..." : "Leita"}
-          </button>
-        </div>
-        <div className="race-search-form-secondary">
-          <label>
-            Flokkur
-            <select value={raceType} onChange={(event) => setRaceType(event.target.value)}>
-              {RACE_TYPE_OPTIONS.map((option) => (
-                <option key={option.value || "all"} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Yfirborð
-            <select value={raceSurface} onChange={(event) => setRaceSurface(event.target.value)}>
-              {SURFACE_OPTIONS.map((option) => (
-                <option key={option.value || "all"} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Röðun
-            <select value={raceOrder} onChange={(event) => setRaceOrder(event.target.value)}>
-              {RACE_ORDER_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={raceRequireSpeed}
-              onChange={(event) => setRaceRequireSpeed(event.target.checked)}
-            />
-            <span>Sleppa hlaupum án hraðastuðuls</span>
-          </label>
-        </div>
-      </form>
-      {raceError ? <p className="error">{raceError}</p> : null}
-      {hasRaceSearched ? (
-        <div className="results-table-wrap enter-up latest-races-wrap">
-          <table className="results-table">
-            <thead>
-              <tr>
-                <th>Dagsetning</th>
-                <th className="time-col">Sigurtími</th>
-                <th className="time-col">Hraðastuðull</th>
-                <th>Hlaup</th>
-                <th>Vegalengd</th>
-                <th>Staður</th>
-              </tr>
-            </thead>
-            <tbody>
+            <button className="btn-outline-dark" type="submit" disabled={!canSearchRaces || raceLoading}>
+              {raceLoading ? "Leita..." : "Leita"}
+            </button>
+          </form>
+          {raceError ? <p className="error">{raceError}</p> : null}
+          {hasRaceSearched ? (
+            <div className="latest-list" style={{ marginTop: 14 }}>
               {raceResults.map((race) => (
-                <tr key={race.id}>
-                  <td>{formatIsoDate(race.date)}</td>
-                  <td className="time-col">{formatDuration(race.winning_time)}</td>
-                  <td className="time-col">{renderSpeedIndex(race)}</td>
-                  <td>
-                    <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
-                      {race.name}
-                    </button>
-                  </td>
-                  <td>{race.distance_km ? `${race.distance_km} km` : "-"}</td>
-                  <td>{race.location || "-"}</td>
-                </tr>
+                <div className="gt-row cols-latest" key={race.id}>
+                  <span className="cell-date">{formatDateDayMonth(race.date)}</span>
+                  <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
+                    {race.name}
+                  </button>
+                  {race.winning_time ? (
+                    <span className="ta-r cell-mono-strong" style={{ fontSize: 15 }}>
+                      {formatDuration(race.winning_time)}
+                    </span>
+                  ) : (
+                    <span className="ta-r cell-dash">—</span>
+                  )}
+                </div>
               ))}
-            </tbody>
-          </table>
-          {!raceLoading && raceResults.length === 0 ? (
-            <p className="quiet">Engin hlaup fundust fyrir þessa leit.</p>
+              {!raceLoading && raceResults.length === 0 ? (
+                <p className="quiet">Engin hlaup fundust fyrir þessa leit.</p>
+              ) : null}
+            </div>
           ) : null}
-        </div>
-      ) : null}
+        </section>
 
-      {!latestEventsLoading && !latestEventsError ? (
-        <>
-          <h3 className="section-title">Nýjustu úrslit</h3>
-          <div className="results-table-wrap enter-up latest-races-wrap">
-            <table className="results-table">
-              <thead>
-                <tr>
-                  <th>Dagsetning</th>
-                  <th className="time-col">Sigurtími</th>
-                  <th>Viðburður</th>
-                  <th>Fjöldi hlaupa</th>
-                  <th>Uppruni</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentEvents.map((event) => (
-                  <tr key={event.id}>
-                    <td>{formatIsoDate(event.date)}</td>
-                    <td className="time-col">{formatDuration(event.winning_time)}</td>
-                    <td>
-                      {event.has_results && event.preview_race_id ? (
-                        <button
-                          className="link-button"
-                          onClick={() => onOpenRace(event.preview_race_id)}
-                          type="button"
-                        >
-                          {event.name}
-                        </button>
-                      ) : (
-                        event.name
-                      )}
-                    </td>
-                    <td>{event.race_count ?? 0}</td>
-                    <td>{event.source || "-"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!recentEvents.length ? (
-              <p className="quiet">Engin nýleg úrslit fundust.</p>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-
-      {!latestEventsLoading &&
-      !latestEventsError &&
-      !upcomingEvents.length &&
-      !recentEvents.length ? (
-        <p className="quiet">Engir viðburðir fundust.</p>
-      ) : null}
-    </section>
+        <aside>
+          <h2 className="section-h2">Næstu viðburðir</h2>
+          {!latestEventsLoading && !latestEventsError ? (
+            <div className="event-card-list">
+              {upcomingEvents.map((event) => (
+                <article className="card-sm" key={event.id}>
+                  <span className="event-card-kicker">{formatDateWithWeekday(event.date)}</span>
+                  <h3 className="event-card-title">
+                    {event.has_results && event.preview_race_id ? (
+                      <button
+                        className="link-button"
+                        onClick={() => onOpenRace(event.preview_race_id)}
+                        type="button"
+                      >
+                        {event.name}
+                      </button>
+                    ) : (
+                      event.name
+                    )}
+                  </h3>
+                  <p className="event-card-meta">
+                    {event.race_count ?? 0} vegalengdir
+                    {event.source ? ` · ${event.source}` : ""}
+                  </p>
+                </article>
+              ))}
+              {!upcomingEvents.length ? (
+                <p className="quiet">Engir væntanlegir viðburðir fundust.</p>
+              ) : null}
+            </div>
+          ) : null}
+        </aside>
+      </div>
+    </div>
   );
 }

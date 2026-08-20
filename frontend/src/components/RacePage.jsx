@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   createRaceCorrectionSuggestion,
@@ -8,7 +8,12 @@ import {
   getRaceStats
 } from "../api";
 import { normalizeSurfaceType } from "../lib/trends";
-import { formatDuration, formatIsoDate, formatSecondsToDuration, parseDurationToSeconds } from "../lib/time";
+import {
+  formatDateFull,
+  formatDuration,
+  formatSecondsToDuration,
+  parseDurationToSeconds
+} from "../lib/time";
 
 const DISCIPLINE_OPTIONS = [
   { value: "running", label: "Hlaup" },
@@ -75,34 +80,27 @@ function birtaTimaEfLokid(value, status) {
   return formatDuration(value);
 }
 
-function birtaMillitimaLabel(split) {
-  const name = String(split?.name || "").trim() || "Millitími";
-  const distance = Number(split?.distance_km);
-  if (Number.isFinite(distance) && distance > 0) {
-    return `${name} (${distance} km)`;
+function statusClassName(status) {
+  const normalized = String(status ?? "").trim().toLowerCase();
+  if (normalized === "" || normalized === "finished" || normalized === "lokid") {
+    return "status-finished";
   }
-  return name;
+  if (normalized === "dnf" || normalized === "did not finish" || normalized === "didnotfinish") {
+    return "status-dnf";
+  }
+  return "status-other";
 }
 
-function SplitsCell({ splits }) {
-  const items = Array.isArray(splits) ? splits : [];
-  if (!items.length) {
-    return "-";
+function sourceLabel(race) {
+  const url = race?.results_url || race?.source_url;
+  if (!url) {
+    return "";
   }
-
-  return (
-    <details className="splits-details">
-      <summary>{items.length} millitímar</summary>
-      <ul>
-        {items.map((split, index) => (
-          <li key={`${split.name || "split"}-${split.distance_km || "na"}-${index}`}>
-            <span>{birtaMillitimaLabel(split)}</span>
-            <strong>{formatDuration(split.time)}</strong>
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
 }
 
 function formatPercent(value) {
@@ -143,18 +141,23 @@ function formatComparisonRank(metric, cohortRaceCount) {
   return `${metric.rank}. af ${cohortRaceCount}`;
 }
 
-function formatDeltaDuration(value, baseline) {
+function DeltaCell({ value, baseline }) {
   const valueSeconds = parseDurationToSeconds(value);
   const baselineSeconds = parseDurationToSeconds(baseline);
   if (valueSeconds === null || baselineSeconds === null) {
-    return "-";
+    return <span className="ta-r cell-dash">—</span>;
   }
   const deltaSeconds = Math.round(valueSeconds - baselineSeconds);
   if (deltaSeconds === 0) {
-    return "0:00";
+    return <span className="ta-r cell-mono delta-slower">0:00</span>;
   }
-  const sign = deltaSeconds > 0 ? "+" : "-";
-  return `${sign}${formatSecondsToDuration(Math.abs(deltaSeconds))}`;
+  const faster = deltaSeconds < 0;
+  return (
+    <span className={`ta-r cell-mono ${faster ? "delta-faster" : "delta-slower"}`}>
+      {faster ? "−" : "+"}
+      {formatSecondsToDuration(Math.abs(deltaSeconds))}
+    </span>
+  );
 }
 
 function barWidth(value, maxValue) {
@@ -186,30 +189,6 @@ function formatDisciplineLabel(value) {
 
 function formatRaceTypeLabel(value) {
   return RACE_TYPE_OPTIONS.find((option) => option.value === value)?.label ?? "Annað";
-}
-
-function InfoTip({ text }) {
-  const tooltipId = useId();
-
-  return (
-    <span className="info-tip" aria-label={text} aria-describedby={tooltipId} tabIndex={0}>
-      <svg
-        className="info-tip-icon"
-        viewBox="0 0 20 20"
-        width="14"
-        height="14"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <circle cx="10" cy="10" r="8.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        <line x1="10" y1="8.4" x2="10" y2="13.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="10" cy="6.2" r="1" fill="currentColor" />
-      </svg>
-      <span className="info-tip-popup" id={tooltipId} role="tooltip">
-        {text}
-      </span>
-    </span>
-  );
 }
 
 export default function RacePage({
@@ -425,7 +404,7 @@ export default function RacePage({
       return;
     }
 
-    const highlightedRow = table.querySelector("tbody tr.highlight-row");
+    const highlightedRow = table.querySelector(".row-highlight");
     if (!highlightedRow) {
       return;
     }
@@ -436,20 +415,20 @@ export default function RacePage({
 
   if (loading) {
     return (
-      <section className="panel">
+      <div className="page">
         <p className="quiet">Hleð hlaupi...</p>
-      </section>
+      </div>
     );
   }
 
   if (error) {
     return (
-      <section className="panel">
-        <button className="ghost back-btn" onClick={onBack}>
-          Til baka
-        </button>
+      <div className="page">
         <p className="error">{error}</p>
-      </section>
+        <button className="btn-secondary" onClick={onBack} type="button" style={{ marginTop: 16 }}>
+          ← Til baka
+        </button>
+      </div>
     );
   }
 
@@ -468,17 +447,7 @@ export default function RacePage({
     (maxValue, row) => Math.max(maxValue, row.total ?? 0),
     0
   );
-  const statusRows = [
-    { label: "Lokið", count: stats?.finished ?? 0 },
-    { label: "DNF", count: stats?.dnf ?? 0 },
-    { label: "DNS", count: stats?.dns ?? 0 },
-    { label: "DQ", count: stats?.dq ?? 0 }
-  ];
-  const maxStatusCount = statusRows.reduce(
-    (maxValue, row) => Math.max(maxValue, row.count ?? 0),
-    0
-  );
-  const timeMetricCards = [
+  const keyTimeRows = [
     { key: "winner", label: "Besti tími", value: stats?.time_stats?.winner },
     { key: "average", label: "Meðaltími", value: stats?.time_stats?.average },
     { key: "p50", label: "Miðgildi", value: stats?.time_stats?.p50 }
@@ -512,15 +481,12 @@ export default function RacePage({
           ? clamp(((marker.seconds - percentileMinSeconds) / percentileSpread) * 100, 8, 92)
           : (index / Math.max(1, array.length - 1)) * 100
     }));
-  const percentileSegments = percentileDistribution.slice(0, -1).map((marker, index) => {
-    const next = percentileDistribution[index + 1];
-    return {
-      key: `${marker.key}-${next.key}`,
-      start: marker.position,
-      width: Math.max(0, next.position - marker.position),
-      index
-    };
-  });
+  const percentilePosition = (key) =>
+    percentileDistribution.find((marker) => marker.key === key)?.position ?? null;
+  const outerBandStart = percentilePosition("p10");
+  const outerBandEnd = percentilePosition("p90");
+  const innerBandStart = percentilePosition("p25");
+  const innerBandEnd = percentilePosition("p75");
   const overallMedian = stats?.time_stats?.p50;
   const overallAverage = stats?.time_stats?.average;
   const comparisonRows = [
@@ -574,74 +540,71 @@ export default function RacePage({
     }
   }
 
+  const kicker = [
+    formatDateFull(race.date),
+    race.location,
+    surface.label,
+    sourceLabel(race)
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
-    <section className="panel">
-      <div className="race-header">
-        <div className="runner-meta">
-          <h2>{race.name}</h2>
-          <div className="meta-tags">
-            <span>{formatIsoDate(race.date)}</span>
-            <span>{race.location || "-"}</span>
-            <span>{race.distance_km ? `${race.distance_km} km` : "-"}</span>
-            <span>{surface.label}</span>
+    <div className="page">
+      <header className="detail-header">
+        <div>
+          <p className="detail-kicker">{kicker}</p>
+          <h1 className="page-h1">{race.name}</h1>
+        </div>
+        <div className="stat-cluster">
+          <div>
+            <span className="stat-num">{stats?.total_results ?? results.length}</span>
+            <span className="stat-label">Úrslit</span>
+          </div>
+          <div>
+            <span className="stat-num stat-num-accent">
+              {formatDuration(stats?.time_stats?.winner ?? race.winning_time)}
+            </span>
+            <span className="stat-label">Sigurtími</span>
+          </div>
+          <div>
+            <span className="stat-num">{formatPercent(stats?.finish_rate)}</span>
+            <span className="stat-label">Markhlutfall</span>
           </div>
         </div>
-        <button className="ghost back-btn" onClick={onBack}>
-          Til baka
-        </button>
-      </div>
+      </header>
 
-      <div className="tabs enter-up">
-        <button
-          className={selectedGender === "" ? "tab active" : "tab"}
-          onClick={() => setSelectedGender("")}
-          type="button"
-        >
-          <span>Allir</span>
-        </button>
-        <button
-          className={selectedGender === "F" ? "tab active" : "tab"}
-          onClick={() => setSelectedGender("F")}
-          type="button"
-        >
-          <span>Konur</span>
-        </button>
-        <button
-          className={selectedGender === "M" ? "tab active" : "tab"}
-          onClick={() => setSelectedGender("M")}
-          type="button"
-        >
-          <span>Karlar</span>
-        </button>
-      </div>
-
-      <div className="stat-row enter-up">
-        <article>
-          <h3>Fjöldi úrslita</h3>
-          <p>{stats?.total_results ?? results.length}</p>
-        </article>
-        <article>
-          <h3>Vegalengd</h3>
-          <p>{race.distance_km ? `${race.distance_km} km` : "-"}</p>
-        </article>
-        <article>
-          <h3>Yfirborð</h3>
-          <p>{surface.label}</p>
-        </article>
-      </div>
-
-      <div className="correction-suggestion-launch enter-up">
-        <div>
-          <h3 className="section-title with-info">
-            Leiðréttingartillaga
-            <InfoTip text="Ef flokkun hlaupsins er röng geturðu sent inn tillögu um rétt yfirborð, vegalengd, grein eða flokk." />
-          </h3>
-          <p className="quiet">
-            Sendu inn breytingatillögu ef hlaup er rangt flokkað.
-          </p>
+      <div className="race-toolbar">
+        <div className="seg">
+          <button
+            className={selectedGender === "" ? "seg-active" : ""}
+            onClick={() => setSelectedGender("")}
+            type="button"
+          >
+            Allir
+          </button>
+          <button
+            className={selectedGender === "F" ? "seg-active" : ""}
+            onClick={() => setSelectedGender("F")}
+            type="button"
+          >
+            Konur
+          </button>
+          <button
+            className={selectedGender === "M" ? "seg-active" : ""}
+            onClick={() => setSelectedGender("M")}
+            type="button"
+          >
+            Karlar
+          </button>
         </div>
-        <button type="button" onClick={() => setSuggestionModalOpen(true)}>
-          Senda tillögu
+        <button
+          className="btn-correction"
+          type="button"
+          title="Sendu inn breytingatillögu ef hlaup er rangt flokkað"
+          onClick={() => setSuggestionModalOpen(true)}
+        >
+          Senda leiðréttingartillögu
         </button>
       </div>
 
@@ -672,7 +635,7 @@ export default function RacePage({
                     </p>
                   </div>
                   <button
-                    className="ghost"
+                    className="btn-secondary"
                     type="button"
                     onClick={() => setSuggestionModalOpen(false)}
                     disabled={suggestionSubmitting}
@@ -702,7 +665,7 @@ export default function RacePage({
                   </div>
 
                   <div className="correction-fields-grid">
-                    <label>
+                    <label className="field">
                       Yfirborð
                       <select
                         value={suggestionForm.suggested_surface_type}
@@ -717,7 +680,7 @@ export default function RacePage({
                       </select>
                     </label>
 
-                    <label>
+                    <label className="field">
                       Vegalengd (km)
                       <input
                         type="number"
@@ -730,7 +693,7 @@ export default function RacePage({
                       />
                     </label>
 
-                    <label>
+                    <label className="field">
                       Grein
                       <select
                         value={suggestionForm.suggested_discipline}
@@ -745,7 +708,7 @@ export default function RacePage({
                       </select>
                     </label>
 
-                    <label>
+                    <label className="field">
                       Flokkur
                       <select
                         value={suggestionForm.suggested_race_type}
@@ -761,7 +724,7 @@ export default function RacePage({
                     </label>
                   </div>
 
-                  <label>
+                  <label className="field">
                     Athugasemd
                     <textarea
                       rows="4"
@@ -772,7 +735,7 @@ export default function RacePage({
                   </label>
 
                   <div className="correction-fields-grid correction-fields-grid-contact">
-                    <label>
+                    <label className="field">
                       Nafn
                       <input
                         type="text"
@@ -782,7 +745,7 @@ export default function RacePage({
                       />
                     </label>
 
-                    <label>
+                    <label className="field">
                       Netfang
                       <input
                         type="email"
@@ -797,14 +760,14 @@ export default function RacePage({
 
                   <div className="correction-actions">
                     <button
-                      className="ghost"
+                      className="btn-secondary"
                       type="button"
                       onClick={() => setSuggestionModalOpen(false)}
                       disabled={suggestionSubmitting}
                     >
                       Hætta við
                     </button>
-                    <button type="submit" disabled={suggestionSubmitting}>
+                    <button className="btn-primary" type="submit" disabled={suggestionSubmitting}>
                       {suggestionSubmitting ? "Sendi..." : "Senda tillögu"}
                     </button>
                   </div>
@@ -815,397 +778,331 @@ export default function RacePage({
           )
         : null}
 
-      <h3 className="section-title with-info">
-        Tölfræði
-        <InfoTip text="Yfirlit yfir úrslit, dreifingu, stöðu og lykiltíma fyrir þetta hlaup." />
-      </h3>
-      <div className="results-table-wrap enter-up stats-wrap">
-        {statsLoading ? <p className="quiet">Hleð tölfræði...</p> : null}
-        {statsError ? <p className="error">{statsError}</p> : null}
-        {stats ? (
-          <>
-            <div className="stat-row enter-up">
-              <article>
-                <h3 className="with-info">
-                  Lokið
-                  <InfoTip text="Fjöldi hlaupara sem skráðir eru með stöðuna Lokið." />
-                </h3>
-                <p>{stats.finished}</p>
-              </article>
-              <article>
-                <h3 className="with-info">
-                  Hætti / DNS / DQ
-                  <InfoTip text="Samanlagður fjöldi DNF, DNS og DQ í hlaupinu." />
-                </h3>
-                <p>{stats.dnf + stats.dns + stats.dq}</p>
-              </article>
-              <article>
-                <h3 className="with-info">
-                  Markhlutfall
-                  <InfoTip text="Hlutfall þátttakenda sem luku hlaupinu af öllum skráðum úrslitum." />
-                </h3>
-                <p>{formatPercent(stats.finish_rate)}</p>
-              </article>
-            </div>
+      {statsLoading ? <p className="quiet" style={{ marginTop: 24 }}>Hleð tölfræði...</p> : null}
+      {statsError ? <p className="error" style={{ marginTop: 24 }}>{statsError}</p> : null}
 
-            <div className="stats-chart-grid">
-              <article className="stats-chart-card">
-                <h4 className="with-info">
-                  Samanburður við sambærileg hlaup
-                  <InfoTip text="Ber saman þetta hlaup við önnur hlaup með sambærilega vegalengd og sama yfirborði. Lægri tími þýðir hraðara hlaup." />
-                </h4>
-                {stats.comparison ? (
-                  <div className="comparison-panel">
-                    <p className="comparison-cohort">
-                      {stats.comparison.cohort_label}
-                      {stats.comparison.gender_label ? ` · ${stats.comparison.gender_label}` : ""}
-                    </p>
-                    <p className="comparison-summary">
-                      Byggt á {stats.comparison.cohort_race_count} sambærilegum hlaupum.
-                    </p>
-                    <div className="comparison-metric-list">
-                      {comparisonRows.map((row) => (
-                        <div className="comparison-metric" key={row.key}>
-                          <div className="comparison-metric-top">
-                            <span>{row.label}</span>
-                            <strong className={`comparison-pill comparison-pill-${getComparisonTone(row.metric?.delta_from_peer_median_percentage)}`}>
-                              {formatComparisonDelta(row.metric?.delta_from_peer_median_percentage)}
-                            </strong>
-                          </div>
-                          <p className="comparison-meta">
-                            Hraðara en {formatPercent(row.metric?.faster_than_percentage)} sambærilegra hlaupa · sæti {formatComparisonRank(row.metric, stats.comparison.cohort_race_count)}
-                          </p>
-                          <div className="comparison-times">
-                            <div>
-                              <small>Þetta hlaup</small>
-                              <strong>{formatDuration(row.metric?.current)}</strong>
-                            </div>
-                            <div>
-                              <small>Dæmigert hlaup</small>
-                              <strong>{formatDuration(row.metric?.peer_median)}</strong>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="quiet">Ekki næg sambærileg gögn til að bera hlaupið saman enn.</p>
-                )}
-              </article>
-
-              <article className="stats-chart-card">
-                <h4 className="with-info">
-                  Tímadreifing hlaupara
-                  <InfoTip text="Dreifing lokatíma fyrir hlaupara í tímabilum sem miðast við vegalengd og flokkun hlaups." />
-                </h4>
-                <div className="stats-bars">
-                  {subXBuckets.map((bucket) => (
-                    <div className="stats-bar-row" key={bucket.label}>
-                      <div className="stats-bar-meta">
-                        <span>{bucket.label}</span>
-                        <strong>
-                          {bucket.count} · {formatPercent(bucket.percentage)}
-                        </strong>
-                      </div>
-                      <div className="stats-bar-track">
-                        <div
-                          className="stats-bar-fill"
-                          style={{ width: barWidth(bucket.count, maxSubXCount) }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </article>
-
-              <article className="stats-chart-card">
-                <h4 className="with-info">
-                  Kynjaskipting
-                  <InfoTip text="Fjöldi úrslita eftir kyni ásamt hlutfalli af heildarfjölda úrslita." />
-                </h4>
-                <div className="stats-bars">
-                  {genderRows.map((row) => (
-                    <div className="stats-bar-row" key={row.code}>
-                      <div className="stats-bar-meta">
-                        <span>{row.label}</span>
-                        <strong>
-                          {row.total} · {formatPercent(stats.total_results ? (row.total / stats.total_results) * 100 : 0)}
-                        </strong>
-                      </div>
-                      <div className="stats-bar-track">
-                        <div
-                          className="stats-bar-fill stats-bar-fill-alt"
-                          style={{ width: barWidth(row.total, maxGenderCount) }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </article>
-
-              <article className="stats-chart-card">
-                <h4 className="with-info">
-                  Stöðuyfirlit
-                  <InfoTip text="Skipting úrslita eftir stöðu: Lokið, DNF, DNS og DQ." />
-                </h4>
-                <div className="stats-bars">
-                  {statusRows.map((row) => (
-                    <div className="stats-bar-row" key={row.label}>
-                      <div className="stats-bar-meta">
-                        <span>{row.label}</span>
-                        <strong>
-                          {row.count} · {formatPercent(stats.total_results ? (row.count / stats.total_results) * 100 : 0)}
-                        </strong>
-                      </div>
-                      <div className="stats-bar-track">
-                        <div
-                          className="stats-bar-fill stats-bar-fill-muted"
-                          style={{ width: barWidth(row.count, maxStatusCount) }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </article>
-
-              <article className="stats-chart-card stats-chart-card-wide">
-                <h4 className="with-info">
-                  Tímatölur
-                  <InfoTip text="Besti tími, meðaltal og miðgildi, ásamt P10-P90 dreifingu fyrir hlaupara." />
-                </h4>
-                <div className="time-metric-grid">
-                  {timeMetricCards.map((item) => (
-                    <div className="time-metric-item" key={item.key}>
-                      <span>{item.label}</span>
-                      <strong>{formatDuration(item.value)}</strong>
-                    </div>
-                  ))}
-                </div>
-                {percentileDistribution.length ? (
-                  <div className="percentile-track-wrap">
-                    <div className="percentile-track-labels">
-                      <span>Hraðari</span>
-                      <span>Hægari</span>
-                    </div>
-                    <div className="percentile-track-line">
-                      {percentileSegments.map((segment) => (
-                        <div
-                          className={`percentile-segment percentile-segment-${segment.index % 4}`}
-                          key={`segment-${segment.key}`}
-                          style={{
-                            left: `${segment.start.toFixed(2)}%`,
-                            width: `${segment.width.toFixed(2)}%`
-                          }}
-                        />
-                      ))}
-                      {percentileDistribution.map((marker) => (
-                        <div
-                          className="percentile-point"
-                          key={marker.key}
-                          style={{ left: `${marker.position.toFixed(1)}%` }}
-                          title={`${marker.label}: ${formatDuration(marker.value)}`}
-                        >
-                          <div className="percentile-dot" />
-                        </div>
-                      ))}
-                    </div>
-                    <svg className="percentile-connector-svg" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
-                      {percentileDistribution.map((marker) => (
-                        <line
-                          key={`connector-${marker.key}`}
-                          x1={marker.position}
-                          y1="0"
-                          x2={marker.position}
-                          y2="30"
-                        />
-                      ))}
-                    </svg>
-                    <div className="percentile-label-layer">
-                      {percentileDistribution.map((marker) => (
-                        <div
-                          className="percentile-label"
-                          key={`legend-${marker.key}`}
-                          style={{ left: `${marker.position.toFixed(1)}%` }}
-                          tabIndex={0}
-                          aria-label={getPercentileExplanation(marker.label)}
-                        >
-                          <small>{marker.label}</small>
-                          <em>{formatDuration(marker.value)}</em>
-                          <span className="percentile-help-popup" role="tooltip">
-                            {getPercentileExplanation(marker.label)}
+      {stats ? (
+        <>
+          <div className="stats-columns">
+            <section className="card">
+              <h2 className="stat-card-title">Samanburður við sambærileg hlaup</h2>
+              {stats.comparison ? (
+                <>
+                  <p className="stat-card-sub">
+                    {stats.comparison.cohort_label}
+                    {stats.comparison.gender_label ? ` · ${stats.comparison.gender_label}` : ""}
+                    {" · byggt á "}
+                    {stats.comparison.cohort_race_count} sambærilegum hlaupum
+                  </p>
+                  <div className="comparison-list">
+                    {comparisonRows.map((row) => (
+                      <div className="comparison-metric" key={row.key}>
+                        <div className="comparison-metric-top">
+                          <span>{row.label}</span>
+                          <span
+                            className={`comparison-pill comparison-pill-${getComparisonTone(
+                              row.metric?.delta_from_peer_median_percentage
+                            )}`}
+                          >
+                            {formatComparisonDelta(row.metric?.delta_from_peer_median_percentage)}
                           </span>
                         </div>
-                      ))}
+                        <div className="comparison-times">
+                          <div>
+                            <span className="time-num">{formatDuration(row.metric?.current)}</span>
+                            <span className="time-label">Þetta hlaup</span>
+                          </div>
+                          <div>
+                            <span className="time-num time-num-peer">
+                              {formatDuration(row.metric?.peer_median)}
+                            </span>
+                            <span className="time-label">Dæmigert hlaup</span>
+                          </div>
+                        </div>
+                        <p className="comparison-meta">
+                          Hraðara en {formatPercent(row.metric?.faster_than_percentage)}{" "}
+                          sambærilegra hlaupa · sæti{" "}
+                          {formatComparisonRank(row.metric, stats.comparison.cohort_race_count)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="quiet">Ekki næg sambærileg gögn til að bera hlaupið saman enn.</p>
+              )}
+            </section>
+
+            <section className="card">
+              <h2 className="stat-card-title">Tímadreifing hlaupara</h2>
+              <p className="stat-card-sub">
+                {stats.finished} luku · DNF {stats.dnf} · DNS {stats.dns} · DQ {stats.dq}
+              </p>
+              <div className="dist-bars">
+                {subXBuckets.map((bucket) => (
+                  <div key={bucket.label}>
+                    <div className="dist-bar-meta">
+                      <span>{bucket.label}</span>
+                      <strong>
+                        {bucket.count} · {formatPercent(bucket.percentage)}
+                      </strong>
+                    </div>
+                    <div className="bar-track">
+                      <div
+                        className="bar-fill"
+                        style={{ width: barWidth(bucket.count, maxSubXCount) }}
+                      />
                     </div>
                   </div>
-                ) : null}
-              </article>
-            </div>
-
-            <details className="stats-details">
-              <summary className="with-info">
-                Aldurshópar
-                <InfoTip text="Samanburður eftir aldurshópum: fjöldi, lokið, miðgildi, meðaltími og frávik frá heildarhlaupi." />
-              </summary>
-              <table className="results-table stats-table">
-                <thead>
-                  <tr>
-                    <th>Aldurshópur</th>
-                    <th>Alls</th>
-                    <th>Lokið</th>
-                    <th className="time-col">Miðgildi</th>
-                    <th className="time-col">Meðaltími</th>
-                    <th className="time-col">Δ Miðgildi</th>
-                    <th className="time-col">Δ Meðaltal</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stats.age_breakdown?.map((row) => (
-                    <tr key={row.label}>
-                      <td>{row.label}</td>
-                      <td>{row.total}</td>
-                      <td>{row.finished}</td>
-                      <td className="time-col">{formatDuration(row.median_time)}</td>
-                      <td className="time-col">{formatDuration(row.average_time)}</td>
-                      <td className="time-col">{formatDeltaDuration(row.median_time, overallMedian)}</td>
-                      <td className="time-col">{formatDeltaDuration(row.average_time, overallAverage)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </details>
-
-            <details className="stats-details">
-              <summary className="with-info">
-                Félagatafla
-                <InfoTip text="Yfirlit félaga með flestum hlaupurum: miðgildi, meðaltími og frávik frá heildarhlaupi." />
-              </summary>
-              <table className="results-table stats-table">
-                <thead>
-                  <tr>
-                    <th>Félag</th>
-                    <th>Hlauparar</th>
-                    <th className="time-col">Miðgildi</th>
-                    <th className="time-col">Meðaltími</th>
-                    <th className="time-col">Δ Miðgildi</th>
-                    <th className="time-col">Δ Meðaltal</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stats.club_leaderboard?.length ? (
-                    stats.club_leaderboard.map((row) => (
-                      <tr key={row.club}>
-                        <td>{row.club}</td>
-                        <td>{row.finishers}</td>
-                        <td className="time-col">{formatDuration(row.median_time)}</td>
-                        <td className="time-col">{formatDuration(row.average_time)}</td>
-                        <td className="time-col">{formatDeltaDuration(row.median_time, overallMedian)}</td>
-                        <td className="time-col">{formatDeltaDuration(row.average_time, overallAverage)}</td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={6} className="quiet">Engin félagagögn</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </details>
-          </>
-        ) : null}
-      </div>
-
-      {eventRaces.length ? (
-        <>
-          <h3 className="section-title">Önnur hlaup í sama viðburði</h3>
-          <div className="results-table-wrap enter-up">
-            <table className="results-table">
-              <thead>
-                <tr>
-                  <th>Dagsetning</th>
-                  <th>Hlaup</th>
-                  <th>Vegalengd</th>
-                </tr>
-              </thead>
-              <tbody>
-                {eventRaces.map((eventRace) => (
-                  <tr key={eventRace.id}>
-                    <td>{formatIsoDate(eventRace.date)}</td>
-                    <td>
-                      <button
-                        className="link-button"
-                        type="button"
-                        onClick={() => onOpenRace(eventRace.id)}
-                      >
-                        {eventRace.name}
-                      </button>
-                    </td>
-                    <td>{eventRace.distance_km ? `${eventRace.distance_km} km` : "-"}</td>
-                  </tr>
                 ))}
-              </tbody>
-            </table>
+              </div>
+              <div className="dist-extras">
+                <div>
+                  <h3>Kynjaskipting</h3>
+                  <div className="mini-bars">
+                    {genderRows.map((row) => (
+                      <div key={row.code}>
+                        <div className="mini-bar-meta">
+                          <span>{row.label}</span>
+                          <strong>
+                            {row.total} ·{" "}
+                            {formatPercent(
+                              stats.total_results ? (row.total / stats.total_results) * 100 : 0
+                            )}
+                          </strong>
+                        </div>
+                        <div className="bar-track-mini">
+                          <div
+                            className="bar-fill-mini"
+                            style={{ width: barWidth(row.total, maxGenderCount) }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <h3>Lykiltímar</h3>
+                  <div className="key-times">
+                    {keyTimeRows.map((item) => (
+                      <Fragment key={item.key}>
+                        <span>{item.label}</span>
+                        <strong>{formatDuration(item.value)}</strong>
+                      </Fragment>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {percentileDistribution.length ? (
+            <section className="card percentile-card">
+              <div className="section-head">
+                <h2 className="stat-card-title">Dreifing lokatíma · P10–P90</h2>
+                <span className="percentile-card-hint">Hraðari ← → Hægari</span>
+              </div>
+              <div className="ptl-track">
+                {outerBandStart !== null && outerBandEnd !== null ? (
+                  <div
+                    className="ptl-band-outer"
+                    style={{
+                      left: `${outerBandStart.toFixed(1)}%`,
+                      width: `${Math.max(0, outerBandEnd - outerBandStart).toFixed(1)}%`
+                    }}
+                  />
+                ) : null}
+                {innerBandStart !== null && innerBandEnd !== null ? (
+                  <div
+                    className="ptl-band-inner"
+                    style={{
+                      left: `${innerBandStart.toFixed(1)}%`,
+                      width: `${Math.max(0, innerBandEnd - innerBandStart).toFixed(1)}%`
+                    }}
+                  />
+                ) : null}
+                {percentileDistribution.map((marker) => (
+                  <div
+                    key={marker.key}
+                    className={`ptl-tick${marker.key === "p50" ? " ptl-tick-median" : ""}`}
+                    style={{ left: `${marker.position.toFixed(1)}%` }}
+                    title={`${marker.label}: ${formatDuration(marker.value)}`}
+                  />
+                ))}
+              </div>
+              <div className="ptl-labels">
+                {percentileDistribution.map((marker) => (
+                  <div
+                    className="ptl-label"
+                    key={`label-${marker.key}`}
+                    style={{ left: `${marker.position.toFixed(1)}%` }}
+                    title={getPercentileExplanation(marker.label)}
+                  >
+                    <span>{marker.label}</span>
+                    <strong>{formatDuration(marker.value)}</strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          <div className="stats-columns">
+            <section className="card card-table">
+              <div className="gt-head cols-age">
+                <span>Aldurshópur</span>
+                <span className="ta-r">Alls</span>
+                <span className="ta-r">Miðgildi</span>
+                <span className="ta-r">Δ Miðgildi</span>
+              </div>
+              {stats.age_breakdown?.map((row) => (
+                <div className="gt-row gt-row-tight cols-age" key={row.label}>
+                  <span>{row.label}</span>
+                  <span className="ta-r cell-mono">{row.total}</span>
+                  <span className="ta-r cell-mono">{formatDuration(row.median_time)}</span>
+                  <DeltaCell value={row.median_time} baseline={overallMedian} />
+                </div>
+              ))}
+            </section>
+
+            <section className="card card-table">
+              <div className="gt-head cols-clubs">
+                <span>Félag</span>
+                <span className="ta-r">Hlauparar</span>
+                <span className="ta-r">Miðgildi</span>
+                <span className="ta-r">Δ Miðgildi</span>
+              </div>
+              {stats.club_leaderboard?.length ? (
+                stats.club_leaderboard.map((row) => (
+                  <div className="gt-row gt-row-tight cols-clubs" key={row.club}>
+                    <span>{row.club}</span>
+                    <span className="ta-r cell-mono">{row.finishers}</span>
+                    <span className="ta-r cell-mono">{formatDuration(row.median_time)}</span>
+                    <DeltaCell value={row.median_time} baseline={overallMedian} />
+                  </div>
+                ))
+              ) : (
+                <p className="quiet">Engin félagagögn</p>
+              )}
+            </section>
           </div>
         </>
       ) : null}
 
-      <div className="results-table-wrap enter-up race-results-wrap" ref={resultsTableRef}>
-        {resultsLoading ? (
-          <p className="quiet">Hleð úrslit...</p>
-        ) : null}
-        {resultsError ? <p className="error">{resultsError}</p> : null}
-        <table className="results-table">
-          <thead>
-            <tr>
-              <th>Sæti</th>
-              <th>Hlaupari</th>
-              <th>Kyn</th>
-              <th>Fæðingarár</th>
-              <th>Félag</th>
-              <th className="time-col">Tími</th>
-              {hasChipTimes ? <th className="time-col">Flögutími</th> : null}
-              <th className="time-col">Á eftir</th>
-              <th>Millitímar</th>
-              <th>Staða</th>
-            </tr>
-          </thead>
-          <tbody>
+      <section className="section-block">
+        <div className="section-head">
+          <h2 className="section-h2">
+            Úrslit{" "}
+            <span className="count-badge">({stats?.total_results ?? results.length})</span>
+          </h2>
+          {eventRaces.length ? (
+            <span className="cell-muted-sm">
+              Sama viðburði:{" "}
+              {eventRaces.map((eventRace, index) => (
+                <Fragment key={eventRace.id}>
+                  {index > 0 ? " · " : null}
+                  <button
+                    className="link-button link-button-accent"
+                    type="button"
+                    onClick={() => onOpenRace(eventRace.id)}
+                  >
+                    {eventRace.name}
+                  </button>
+                </Fragment>
+              ))}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="card card-table" ref={resultsTableRef}>
+          {resultsLoading ? <p className="quiet">Hleð úrslit...</p> : null}
+          {resultsError ? <p className="error">{resultsError}</p> : null}
+          <div className="table-scroll">
+            <div className="gt-head cols-race-results">
+              <span className="ta-r">Sæti</span>
+              <span>Hlaupari</span>
+              <span>Kyn</span>
+              <span className="ta-r">F.ár</span>
+              <span>Félag</span>
+              <span className="ta-r">Tími</span>
+              <span className="ta-r">Flögutími</span>
+              <span className="ta-r">Á eftir</span>
+              <span>Staða</span>
+            </div>
             {results.map((row) => {
               const rowIsFocused = focusedMatches(row);
               const runnerKey = row.runner_stable_id || row.runner_id;
+              const finishTime = birtaTimaEfLokid(row.finish_time, row.status);
+              const chipTime = birtaTimaEfLokid(row.chip_time, row.status);
+              const timeBehind = birtaTimaEfLokid(row.time_behind, row.status);
               return (
-                <tr key={row.id} className={rowIsFocused ? "highlight-row" : ""}>
-                  <td>{row.position}</td>
-                  <td>
-                    {runnerKey ? (
-                      <button
-                        className="link-button"
-                        type="button"
-                        onClick={() => onOpenRunner(runnerKey)}
-                      >
-                        {row.runner_name}
-                      </button>
-                    ) : (
-                      row.runner_name
-                    )}
-                  </td>
-                  <td>{birtaKyn(row.gender)}</td>
-                  <td>{row.birth_year ?? "-"}</td>
-                  <td>{row.club || "-"}</td>
-                  <td className="time-col">{birtaTimaEfLokid(row.finish_time, row.status)}</td>
-                  {hasChipTimes ? (
-                    <td className="time-col">{birtaTimaEfLokid(row.chip_time, row.status)}</td>
-                  ) : null}
-                  <td className="time-col">{birtaTimaEfLokid(row.time_behind, row.status)}</td>
-                  <td><SplitsCell splits={row.splits} /></td>
-                  <td>{birtaStodu(row.status)}</td>
-                </tr>
+                <div
+                  className={`gt-row gt-row-tight cols-race-results${
+                    rowIsFocused ? " row-highlight" : ""
+                  }`}
+                  key={row.id}
+                >
+                  {row.position === null || row.position === undefined ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span
+                      className={`ta-r cell-mono${
+                        row.position === 1 || rowIsFocused ? " cell-mono-strong" : ""
+                      }`}
+                      style={row.position === 1 || rowIsFocused ? { fontSize: 13 } : undefined}
+                    >
+                      {row.position}
+                    </span>
+                  )}
+                  {runnerKey ? (
+                    <button
+                      className={`link-button${rowIsFocused ? " cell-accent" : ""}`}
+                      style={rowIsFocused ? { fontWeight: 700 } : undefined}
+                      type="button"
+                      onClick={() => onOpenRunner(runnerKey)}
+                    >
+                      {row.runner_name}
+                    </button>
+                  ) : (
+                    <span className="link-button" style={{ cursor: "default" }}>
+                      {row.runner_name}
+                    </span>
+                  )}
+                  <span className="cell-muted-sm">{birtaKyn(row.gender)}</span>
+                  <span className="ta-r cell-mono">{row.birth_year ?? "—"}</span>
+                  {row.club ? (
+                    <span className="cell-muted-sm">{row.club}</span>
+                  ) : (
+                    <span className="cell-dash">—</span>
+                  )}
+                  {finishTime === "-" ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span
+                      className={`ta-r cell-mono${
+                        row.position === 1 || rowIsFocused ? " cell-mono-strong" : ""
+                      }`}
+                      style={{ fontSize: 13 }}
+                    >
+                      {finishTime}
+                    </span>
+                  )}
+                  {chipTime === "-" || !row.chip_time ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span className="ta-r cell-mono-muted">{chipTime}</span>
+                  )}
+                  {timeBehind === "-" ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span className="ta-r cell-mono-muted">{timeBehind}</span>
+                  )}
+                  <span className={statusClassName(row.status)}>{birtaStodu(row.status)}</span>
+                </div>
               );
             })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

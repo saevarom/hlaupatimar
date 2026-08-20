@@ -7,7 +7,11 @@ import {
   getSurfaceCategories,
   normalizeSurfaceType
 } from "../lib/trends";
-import { formatDuration, formatIsoDate, formatSecondsToDuration } from "../lib/time";
+import {
+  formatDateShort,
+  formatDuration,
+  formatSecondsToDuration
+} from "../lib/time";
 
 const DISTANCE_FILTER_ORDER = {
   "5k": 0,
@@ -72,35 +76,32 @@ function birtaMillitimaLabel(split) {
 function SplitsCell({ splits }) {
   const items = Array.isArray(splits) ? splits : [];
   if (!items.length) {
-    return "-";
+    return <span className="cell-dash">—</span>;
   }
 
   return (
     <details className="splits-details">
       <summary>{items.length} millitímar</summary>
-      <ul>
+      <span className="splits-list">
         {items.map((split, index) => (
-          <li key={`${split.name || "split"}-${split.distance_km || "na"}-${index}`}>
-            <span>{birtaMillitimaLabel(split)}</span>
-            <strong>{formatDuration(split.time)}</strong>
-          </li>
+          <span key={`${split.name || "split"}-${split.distance_km || "na"}-${index}`}>
+            {birtaMillitimaLabel(split)} — {formatDuration(split.time)}
+          </span>
         ))}
-      </ul>
+      </span>
     </details>
   );
 }
 
-function RunnerMeta({ runner }) {
-  return (
-    <div className="runner-meta">
-      <h2>{runner.name}</h2>
-      <div className="meta-tags">
-        <span>{birtaKyn(runner.gender)}</span>
-        <span>{runner.birth_year ?? "Óþekkt fæðingarár"}</span>
-        <span>{runner.nationality}</span>
-      </div>
-    </div>
-  );
+function statusClassName(status) {
+  const normalized = String(status ?? "").trim().toLowerCase();
+  if (normalized === "" || normalized === "finished" || normalized === "lokid") {
+    return "status-finished";
+  }
+  if (normalized === "dnf" || normalized === "did not finish" || normalized === "didnotfinish") {
+    return "status-dnf";
+  }
+  return "status-other";
 }
 
 export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
@@ -265,20 +266,20 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
 
   if (loading) {
     return (
-      <section className="panel">
+      <div className="page">
         <p className="quiet">Hleð hlaupara...</p>
-      </section>
+      </div>
     );
   }
 
   if (error) {
     return (
-      <section className="panel">
-        <button className="ghost back-btn" onClick={onBack}>
-          Til baka
-        </button>
+      <div className="page">
         <p className="error">{error}</p>
-      </section>
+        <button className="btn-secondary" onClick={onBack} type="button" style={{ marginTop: 16 }}>
+          ← Til baka í leit
+        </button>
+      </div>
     );
   }
 
@@ -286,112 +287,163 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
     return null;
   }
 
+  const isPersonalBestRace = (raceId, date, name) => {
+    if (!personalBest) {
+      return false;
+    }
+    if (
+      personalBest.raceId !== null &&
+      personalBest.raceId !== undefined &&
+      raceId !== null &&
+      raceId !== undefined
+    ) {
+      return String(personalBest.raceId) === String(raceId);
+    }
+    return personalBest.date === date && personalBest.raceName === name;
+  };
+
+  const trendYears = selectedTrend
+    ? [...selectedTrend.points]
+        .map((point) => new Date(point.dateValue).getFullYear())
+        .filter((yearValue) => Number.isFinite(yearValue))
+    : [];
+  const trendYearRange = trendYears.length
+    ? `${Math.min(...trendYears)}–${Math.max(...trendYears)}`
+    : "";
+
   return (
-    <section className="panel">
-      <button className="ghost back-btn" onClick={onBack}>
-        Til baka í leit
-      </button>
+    <div className="page">
+      <header className="detail-header">
+        <div>
+          <h1 className="page-h1">{runner.name}</h1>
+          <div className="tag-row">
+            <span className="tag">{birtaKyn(runner.gender)}</span>
+            <span className="tag mono">
+              {runner.birth_year ? `F. ${runner.birth_year}` : "Óþekkt fæðingarár"}
+            </span>
+            {runner.nationality ? <span className="tag">{runner.nationality}</span> : null}
+          </div>
+        </div>
+        <div className="stat-cluster">
+          <div>
+            <span className="stat-num">{runner.total_races}</span>
+            <span className="stat-label">Hlaup alls</span>
+          </div>
+          <div>
+            <span className="stat-num">{filteredTrends.length}</span>
+            <span className="stat-label">Vegalengdir</span>
+          </div>
+          <div>
+            <span className="stat-num stat-num-accent">
+              {personalBest ? formatSecondsToDuration(personalBest.finishSeconds) : "—"}
+            </span>
+            <span className="stat-label">
+              Besti tími{selectedTrend ? ` · ${selectedTrend.category.label}` : ""}
+            </span>
+          </div>
+        </div>
+      </header>
 
-      <RunnerMeta runner={runner} />
-
-      <div className="tabs enter-up">
-        <button
-          className={ultraOnly ? "tab" : "tab active"}
-          onClick={() => setUltraOnly(false)}
-          type="button"
-        >
-          <span>Öll hlaup</span>
-        </button>
-        <button
-          className={ultraOnly ? "tab active" : "tab"}
-          onClick={() => setUltraOnly(true)}
-          type="button"
-        >
-          <span>Aðeins ofurhlaup</span>
-        </button>
-      </div>
-
-      <div className="stat-row enter-up">
-        <article>
-          <h3>Fjöldi hlaupa</h3>
-          <p>{runner.total_races}</p>
-        </article>
-        <article>
-          <h3>Vegalengdir</h3>
-          <p>{filteredTrends.length}</p>
-        </article>
-        <article>
-          <h3>Besti tími</h3>
-          <p>{personalBest ? formatSecondsToDuration(personalBest.finishSeconds) : "-"}</p>
-          {personalBest ? (
-            <small>
-              {selectedTrend.category.label} þann {formatIsoDate(personalBest.date)}
-            </small>
-          ) : null}
-        </article>
-      </div>
-
-      <div className="tabs enter-up">
-        {surfaceOptions.map((surface) => (
+      <div className="seg-row">
+        <div className="seg">
           <button
-            key={surface.key}
-            className={surface.key === selectedSurface ? "tab active" : "tab"}
-            onClick={() => setSelectedSurface(surface.key)}
+            className={ultraOnly ? "" : "seg-active"}
+            onClick={() => setUltraOnly(false)}
             type="button"
           >
-            <span>{surface.label}</span>
-            <strong>{surface.raceCount}</strong>
+            Öll hlaup
           </button>
-        ))}
-      </div>
-
-      <div className="tabs enter-up">
-        {filteredTrends.map((trend) => (
           <button
-            key={`${trend.surface.key}-${trend.category.key}`}
-            className={trend.category.key === selectedCategory ? "tab active" : "tab"}
-            onClick={() => setSelectedCategory(trend.category.key)}
+            className={ultraOnly ? "seg-active" : ""}
+            onClick={() => setUltraOnly(true)}
             type="button"
           >
-            <span>{trend.category.label}</span>
-            <strong>{trend.points.length}</strong>
+            Aðeins ofurhlaup
           </button>
-        ))}
+        </div>
+
+        {surfaceOptions.length ? (
+          <div className="seg">
+            {surfaceOptions.map((surface) => (
+              <button
+                key={surface.key}
+                className={surface.key === selectedSurface ? "seg-active" : ""}
+                onClick={() => setSelectedSurface(surface.key)}
+                type="button"
+              >
+                {surface.label} · {surface.raceCount}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {filteredTrends.length ? (
+          <div className="seg">
+            {filteredTrends.map((trend) => (
+              <button
+                key={`${trend.surface.key}-${trend.category.key}`}
+                className={trend.category.key === selectedCategory ? "seg-active" : ""}
+                onClick={() => setSelectedCategory(trend.category.key)}
+                type="button"
+              >
+                {trend.category.label} · {trend.points.length}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       {selectedTrend ? (
-        <TrendChart
-          points={selectedTrend.points}
-          title={`${selectedTrend.surface.label} · ${selectedTrend.category.label} (${selectedTrend.points.length} hlaup)`}
-        />
+        <section className="card trend-card">
+          <div className="trend-card-head">
+            <h2>
+              Þróun · {selectedTrend.surface.label} · {selectedTrend.category.label}
+            </h2>
+            <span className="trend-card-meta">
+              {selectedTrend.points.length} hlaup
+              {trendYearRange ? ` · ${trendYearRange}` : ""} · miðlína og 10–90% bil
+            </span>
+          </div>
+          <TrendChart
+            points={selectedTrend.points}
+            title={`Þróun · ${selectedTrend.surface.label} · ${selectedTrend.category.label}`}
+          />
+        </section>
       ) : (
-        <p className="quiet enter-up">
+        <p className="quiet" style={{ marginTop: 24 }}>
           Ekki tókst að búa til þróunargraf úr tiltækum vegalengd- og tímagögnum.
         </p>
       )}
 
       {selectedTrend ? (
-        <div className="results-table-wrap enter-up">
-          <table className="results-table">
-            <thead>
-              <tr>
-                <th>Dagsetning</th>
-                <th>Hlaup</th>
-                <th>Yfirborð</th>
-                <th>Vegalengd</th>
-                <th className="time-col">Tími</th>
-                <th>Millitímar</th>
-                <th>Staða</th>
-              </tr>
-            </thead>
-            <tbody>
+        <section className="section-block">
+          <h2 className="section-h2">
+            Úrslit · {selectedTrend.surface.label} · {selectedTrend.category.label}
+          </h2>
+          <div className="card card-table">
+            <div className="table-scroll">
+              <div className="gt-head cols-runner-filtered">
+                <span>Dagsetning</span>
+                <span>Hlaup</span>
+                <span className="ta-r">Tími</span>
+                <span>Millitímar</span>
+                <span>Staða</span>
+              </div>
               {[...selectedTrend.points]
                 .sort((a, b) => b.dateValue - a.dateValue)
                 .slice(0, 30)
-                .map((point, index) => (
-                  <tr key={`${point.dateValue}-${point.raceName}-${index}`}>
-                    <td>{formatIsoDate(point.date)}</td>
-                    <td>
+                .map((point, index) => {
+                  const isPersonalBestRow = isPersonalBestRace(
+                    point.raceId,
+                    point.date,
+                    point.raceName
+                  );
+                  return (
+                    <div
+                      className="gt-row cols-runner-filtered"
+                      key={`${point.dateValue}-${point.raceName}-${index}`}
+                    >
+                      <span className="cell-date">{formatDateShort(point.date)}</span>
                       {point.raceId ? (
                         <button
                           className="link-button"
@@ -401,41 +453,58 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
                           {point.raceName}
                         </button>
                       ) : (
-                        point.raceName
+                        <span className="link-button" style={{ cursor: "default" }}>
+                          {point.raceName}
+                        </span>
                       )}
-                    </td>
-                    <td>{selectedTrend.surface.label}</td>
-                    <td>{point.distanceKm ? `${point.distanceKm} km` : "-"}</td>
-                    <td className="time-col">{formatSecondsToDuration(point.finishSeconds)}</td>
-                    <td><SplitsCell splits={getSplitsForPoint(point)} /></td>
-                    <td>{birtaStodu(point.status)}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
+                      <span
+                        className={`ta-r ${
+                          isPersonalBestRow ? "cell-mono-strong cell-accent" : "cell-mono-md"
+                        }`}
+                      >
+                        {formatSecondsToDuration(point.finishSeconds)}
+                      </span>
+                      <SplitsCell splits={getSplitsForPoint(point)} />
+                      <span className={statusClassName(point.status)}>
+                        {birtaStodu(point.status)}
+                      </span>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        </section>
       ) : null}
 
-      <h3 className="section-title">Öll úrslit ({allResults.length})</h3>
-      <div className="results-table-wrap enter-up">
-        <table className="results-table">
-          <thead>
-            <tr>
-              <th>Dagsetning</th>
-              <th>Hlaup</th>
-              <th>Yfirborð</th>
-              <th>Vegalengd</th>
-              <th className="time-col">Tími</th>
-              {hasChipTimes ? <th className="time-col">Flögutími</th> : null}
-              <th>Millitímar</th>
-              <th>Staða</th>
-            </tr>
-          </thead>
-          <tbody>
-            {allResults.map((race, index) => (
-              <tr key={`${race.race_date}-${race.race_name}-${index}`}>
-                <td>{formatIsoDate(race.race_date)}</td>
-                <td>
+      <section className="section-block">
+        <h2 className="section-h2">
+          Öll úrslit <span className="count-badge">({allResults.length})</span>
+        </h2>
+        <div className="card card-table">
+          <div className="table-scroll">
+            <div className="gt-head cols-runner-all">
+              <span>Dagsetning</span>
+              <span>Hlaup</span>
+              <span>Yfirborð</span>
+              <span className="ta-r">Vegalengd</span>
+              <span className="ta-r">Tími</span>
+              {hasChipTimes ? <span className="ta-r">Flögutími</span> : <span />}
+              <span>Staða</span>
+            </div>
+            {allResults.map((race, index) => {
+              const isPersonalBestRow = isPersonalBestRace(
+                race.race_id,
+                race.race_date,
+                race.race_name
+              );
+              const finishTime = birtaTimaEfLokid(race.finish_time, race.status);
+              const chipTime = birtaTimaEfLokid(race.chip_time, race.status);
+              return (
+                <div
+                  className={`gt-row cols-runner-all${isPersonalBestRow ? " row-highlight" : ""}`}
+                  key={`${race.race_date}-${race.race_name}-${index}`}
+                >
+                  <span className="cell-date">{formatDateShort(race.race_date)}</span>
                   {race.race_id ? (
                     <button
                       className="link-button"
@@ -445,22 +514,40 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
                       {race.race_name}
                     </button>
                   ) : (
-                    race.race_name
+                    <span className="link-button" style={{ cursor: "default" }}>
+                      {race.race_name}
+                    </span>
                   )}
-                </td>
-                <td>{normalizeSurfaceType(race.surface_type).label}</td>
-                <td>{race.distance_km ? `${race.distance_km} km` : "-"}</td>
-                <td className="time-col">{birtaTimaEfLokid(race.finish_time, race.status)}</td>
-                {hasChipTimes ? (
-                  <td className="time-col">{birtaTimaEfLokid(race.chip_time, race.status)}</td>
-                ) : null}
-                <td><SplitsCell splits={race.splits} /></td>
-                <td>{birtaStodu(race.status)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+                  <span className="cell-muted-sm">{normalizeSurfaceType(race.surface_type).label}</span>
+                  <span className="ta-r cell-mono">
+                    {race.distance_km ? `${race.distance_km} km` : "—"}
+                  </span>
+                  {finishTime === "-" ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span
+                      className={`ta-r ${
+                        isPersonalBestRow ? "cell-mono-strong cell-accent" : "cell-mono-md"
+                      }`}
+                    >
+                      {finishTime}
+                    </span>
+                  )}
+                  {chipTime === "-" || !race.chip_time ? (
+                    <span className="ta-r cell-dash">—</span>
+                  ) : (
+                    <span className="ta-r cell-mono-muted">{chipTime}</span>
+                  )}
+                  <span className={statusClassName(race.status)}>
+                    {birtaStodu(race.status)}
+                    {isPersonalBestRow ? " · PB" : ""}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

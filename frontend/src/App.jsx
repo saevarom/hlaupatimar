@@ -236,17 +236,50 @@ export default function App() {
     []
   );
 
+  const navBack =
+    route.page === "runner"
+      ? { label: "← Til baka í leit", action: navigation.toSearch }
+      : route.page === "race"
+        ? {
+            label: "← Til baka",
+            action: () => {
+              if (route.focusedRunnerId) {
+                navigation.toRunner(route.focusedRunnerId);
+                return;
+              }
+              navigation.toSearch();
+            }
+          }
+        : null;
+
   return (
     <div className="app-shell">
-      <div className="aurora aurora-1" aria-hidden />
-      <div className="aurora aurora-2" aria-hidden />
-      <header className="topbar">
-        <button className="brand-button" onClick={navigation.toSearch}>
-          <h1>Hlaupatímar</h1>
+      <nav className="site-nav">
+        <button className="nav-brand" onClick={navigation.toSearch} type="button">
+          hlaupatímar<span className="brand-dot">.</span>
         </button>
-      </header>
+        <button
+          className={`nav-link${route.page === "search" ? " nav-link-active" : ""}`}
+          onClick={navigation.toSearch}
+          type="button"
+        >
+          Leit
+        </button>
+        <button
+          className={`nav-link${route.page === "races" ? " nav-link-active" : ""}`}
+          onClick={() => navigation.toRaces({}, "push")}
+          type="button"
+        >
+          Öll hlaup
+        </button>
+        {navBack ? (
+          <button className="nav-back" onClick={navBack.action} type="button">
+            {navBack.label}
+          </button>
+        ) : null}
+      </nav>
 
-      <main className="content">
+      <main>
         {route.page === "search" ? (
           <SearchPage
             initialSearch={route.search}
