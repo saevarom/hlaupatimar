@@ -201,8 +201,15 @@ class RaceSchema(Schema):
 
     @staticmethod
     def resolve_series_name(obj):
+        # obj can be a Race instance or an already-resolved RaceSchema being
+        # re-validated inside a manually constructed response (e.g. browse).
+        existing = getattr(obj, "series_name", None)
+        if existing is not None:
+            return existing
         if getattr(obj, "series_id", None):
-            return obj.series.name
+            series = getattr(obj, "series", None)
+            if series is not None:
+                return series.name
         return None
 
 

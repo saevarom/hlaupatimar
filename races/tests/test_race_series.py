@@ -65,6 +65,17 @@ class SeriesRacesEndpointTests(RaceSeriesTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
 
+    def test_browse_exposes_series_fields(self):
+        # browse builds its paginated response manually, which re-validates
+        # RaceSchema instances — the resolver must survive that round trip.
+        response = self.client.get("/api/races/browse", {"q": "Testhlaupið"})
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertTrue(items)
+        for item in items:
+            self.assertEqual(item["series_id"], self.series.id)
+            self.assertEqual(item["series_name"], self.series.name)
+
     def test_race_detail_exposes_series_fields(self):
         response = self.client.get(f"/api/races/{self.editions[2023].id}")
         self.assertEqual(response.status_code, 200)
