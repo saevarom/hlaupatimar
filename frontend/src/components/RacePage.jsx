@@ -5,7 +5,8 @@ import {
   getEventRaces,
   getRaceDetail,
   getRaceResultsTable,
-  getRaceStats
+  getRaceStats,
+  getSeriesRaces
 } from "../api";
 import { normalizeSurfaceType } from "../lib/trends";
 import {
@@ -202,6 +203,8 @@ export default function RacePage({
   const [stats, setStats] = useState(null);
   const [results, setResults] = useState([]);
   const [eventRaces, setEventRaces] = useState([]);
+  const [seriesRaces, setSeriesRaces] = useState([]);
+  const [comparisonScope, setComparisonScope] = useState("similar");
   const [loading, setLoading] = useState(true);
   const [statsLoading, setStatsLoading] = useState(true);
   const [resultsLoading, setResultsLoading] = useState(true);
@@ -232,14 +235,19 @@ export default function RacePage({
       setLoading(true);
       setError("");
       try {
-        const [raceData, eventRacesData] = await Promise.all([
+        const [raceData, eventRacesData, seriesRacesData] = await Promise.all([
           getRaceDetail(raceId),
-          getEventRaces(raceId)
+          getEventRaces(raceId),
+          getSeriesRaces(raceId)
         ]);
 
         if (!cancelled) {
           setRace(raceData);
           setEventRaces(eventRacesData);
+          setSeriesRaces(seriesRacesData);
+          if (!raceData.series_id) {
+            setComparisonScope("similar");
+          }
         }
 
       } catch (loadError) {
@@ -268,7 +276,8 @@ export default function RacePage({
       setStats(null);
       try {
         const statsData = await getRaceStats(raceId, {
-          gender: selectedGender || undefined
+          gender: selectedGender || undefined,
+          compareTo: comparisonScope === "series" ? "series" : undefined
         });
         if (!cancelled) {
           setStats(statsData);
@@ -288,7 +297,7 @@ export default function RacePage({
     return () => {
       cancelled = true;
     };
-  }, [raceId, selectedGender]);
+  }, [raceId, selectedGender, comparisonScope]);
 
   useEffect(() => {
     setSuggestionForm({
@@ -785,14 +794,41 @@ export default function RacePage({
         <>
           <div className="stats-columns">
             <section className="card">
-              <h2 className="stat-card-title">Samanburður við sambærileg hlaup</h2>
+              <div className="comparison-head">
+                <h2 className="stat-card-title">
+                  {comparisonScope === "series"
+                    ? "Samanburður milli ára"
+                    : "Samanburður við sambærileg hlaup"}
+                </h2>
+                {race.series_id ? (
+                  <div className="seg seg-compact">
+                    <button
+                      className={comparisonScope === "similar" ? "seg-active" : ""}
+                      onClick={() => setComparisonScope("similar")}
+                      type="button"
+                    >
+                      Sambærileg hlaup
+                    </button>
+                    <button
+                      className={comparisonScope === "series" ? "seg-active" : ""}
+                      onClick={() => setComparisonScope("series")}
+                      type="button"
+                    >
+                      Önnur ár
+                    </button>
+                  </div>
+                ) : null}
+              </div>
               {stats.comparison ? (
                 <>
                   <p className="stat-card-sub">
                     {stats.comparison.cohort_label}
                     {stats.comparison.gender_label ? ` · ${stats.comparison.gender_label}` : ""}
                     {" · byggt á "}
-                    {stats.comparison.cohort_race_count} sambærilegum hlaupum
+                    {stats.comparison.cohort_race_count}
+                    {stats.comparison.scope === "series"
+                      ? " hlaupum í sömu hlauparöð"
+                      : " sambærilegum hlaupum"}
                   </p>
                   <div className="comparison-list">
                     {comparisonRows.map((row) => (
@@ -816,12 +852,17 @@ export default function RacePage({
                             <span className="time-num time-num-peer">
                               {formatDuration(row.metric?.peer_median)}
                             </span>
-                            <span className="time-label">Dæmigert hlaup</span>
+                            <span className="time-label">
+                              {stats.comparison.scope === "series" ? "Dæmigert ár" : "Dæmigert hlaup"}
+                            </span>
                           </div>
                         </div>
                         <p className="comparison-meta">
                           Hraðara en {formatPercent(row.metric?.faster_than_percentage)}{" "}
-                          sambærilegra hlaupa · sæti{" "}
+                          {stats.comparison.scope === "series"
+                            ? "annarra ára"
+                            : "sambærilegra hlaupa"}{" "}
+                          · sæti{" "}
                           {formatComparisonRank(row.metric, stats.comparison.cohort_race_count)}
                         </p>
                       </div>
@@ -829,7 +870,11 @@ export default function RacePage({
                   </div>
                 </>
               ) : (
-                <p className="quiet">Ekki næg sambærileg gögn til að bera hlaupið saman enn.</p>
+                <p className="quiet">
+                  {comparisonScope === "series"
+                    ? "Ekki næg gögn frá öðrum árum til að bera hlaupið saman enn."
+                    : "Ekki næg sambærileg gögn til að bera hlaupið saman enn."}
+                </p>
               )}
             </section>
 
@@ -994,22 +1039,44 @@ export default function RacePage({
             Úrslit{" "}
             <span className="count-badge">({stats?.total_results ?? results.length})</span>
           </h2>
-          {eventRaces.length ? (
-            <span className="cell-muted-sm">
-              Sama viðburði:{" "}
-              {eventRaces.map((eventRace, index) => (
-                <Fragment key={eventRace.id}>
-                  {index > 0 ? " · " : null}
-                  <button
-                    className="link-button link-button-accent"
-                    type="button"
-                    onClick={() => onOpenRace(eventRace.id)}
-                  >
-                    {eventRace.name}
-                  </button>
-                </Fragment>
-              ))}
-            </span>
+          {eventRaces.length || seriesRaces.length ? (
+            <div className="section-head-links">
+              {seriesRaces.length ? (
+                <span className="cell-muted-sm">
+                  Önnur ár:{" "}
+                  {seriesRaces.map((seriesRace, index) => (
+                    <Fragment key={seriesRace.id}>
+                      {index > 0 ? " · " : null}
+                      <button
+                        className="link-button link-button-accent"
+                        type="button"
+                        title={seriesRace.name}
+                        onClick={() => onOpenRace(seriesRace.id)}
+                      >
+                        {String(seriesRace.date).slice(0, 4)}
+                      </button>
+                    </Fragment>
+                  ))}
+                </span>
+              ) : null}
+              {eventRaces.length ? (
+                <span className="cell-muted-sm">
+                  Sama viðburði:{" "}
+                  {eventRaces.map((eventRace, index) => (
+                    <Fragment key={eventRace.id}>
+                      {index > 0 ? " · " : null}
+                      <button
+                        className="link-button link-button-accent"
+                        type="button"
+                        onClick={() => onOpenRace(eventRace.id)}
+                      >
+                        {eventRace.name}
+                      </button>
+                    </Fragment>
+                  ))}
+                </span>
+              ) : null}
+            </div>
           ) : null}
         </div>
 

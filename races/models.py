@@ -380,6 +380,55 @@ class DisciplineKeyword(models.Model):
         return f"{self.snippet} -> {self.discipline}"
 
 
+class RaceSeries(models.Model):
+    """
+    Groups editions of the same recurring race across years,
+    e.g. "Gamlárshlaup ÍR - 10 km" held every year.
+    """
+
+    name = models.CharField(max_length=200)
+    key = models.CharField(
+        max_length=255,
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="Stable normalized grouping key used by the build_race_series command. "
+                  "Leave empty for manually curated series.",
+    )
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name_plural = 'race series'
+
+    @staticmethod
+    def strip_year(name: str) -> str:
+        """Remove a 4-digit year from a race/event name, keeping separators tidy."""
+        without_year = re.sub(r'\s*\b(?:19|20)\d{2}\b\s*', ' ', name or '')
+        without_year = re.sub(r'\s+', ' ', without_year).strip(' -–·')
+        return re.sub(r'\s+-\s+-\s+', ' - ', without_year).strip()
+
+    @staticmethod
+    def build_key(name: str) -> str:
+        """
+        Normalize a race name into a grouping key: casefold, strip diacritics,
+        drop years and leading ordinals, unify decimal commas and drop the
+        redundant "hlaup" word after distances.
+        """
+        text = _normalize_surface_text(name)
+        text = re.sub(r'\b(?:19|20)\d{2}\b', ' ', text)
+        text = re.sub(r'^\s*\d+\.\s*', '', text)
+        text = text.replace(',', '.')
+        text = re.sub(r'[^\w.]+', ' ', text, flags=re.UNICODE)
+        text = re.sub(r'\b(km|m)\s+hlaup\b', r'\1', text)
+        return re.sub(r'\s+', ' ', text).strip()
+
+    def __str__(self):
+        return self.name
+
+
 class RaceQuerySet(models.QuerySet):
     def public(self):
         return self.filter(discipline='running')
@@ -579,7 +628,17 @@ class Race(models.Model):
 
     # Link to the event this race belongs to
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='races', null=True, blank=True)
-    
+
+    # Recurring-race grouping: editions of the same race across years
+    series = models.ForeignKey(
+        RaceSeries,
+        on_delete=models.SET_NULL,
+        related_name='races',
+        null=True,
+        blank=True,
+        help_text="Series this race belongs to (same recurring race across years).",
+    )
+
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     race_type = models.CharField(max_length=20, choices=RACE_TYPES)

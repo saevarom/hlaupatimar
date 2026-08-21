@@ -129,6 +129,7 @@ class RaceComparisonMetricSchema(Schema):
 
 
 class RaceComparisonSchema(Schema):
+    scope: str = "similar"
     cohort_label: str
     cohort_race_count: int
     finishers_in_race: int
@@ -174,6 +175,8 @@ class RaceSchema(Schema):
     race_type: str
     date: date
     discipline: str = "unknown"
+    series_id: Optional[int] = None
+    series_name: Optional[str] = None
     winning_time: Optional[timedelta] = None
     median_finish_time: Optional[timedelta] = None
     finisher_count: Optional[int] = None
@@ -195,6 +198,12 @@ class RaceSchema(Schema):
     updated_at: datetime
     source_url: Optional[str] = None
     results_url: Optional[str] = None
+
+    @staticmethod
+    def resolve_series_name(obj):
+        if getattr(obj, "series_id", None):
+            return obj.series.name
+        return None
 
 
 class PaginatedRaceListSchema(Schema):

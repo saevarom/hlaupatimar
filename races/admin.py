@@ -1,10 +1,12 @@
 from django.contrib import admin
+from django.db.models import Count, Max, Min
 from .models import (
     DisciplineKeyword,
     Event,
     Race,
     RaceCorrectionSuggestion,
     RaceDistanceKeyword,
+    RaceSeries,
     RaceSurfaceKeyword,
     Result,
     Runner,
@@ -54,19 +56,79 @@ class EventAdmin(admin.ModelAdmin):
     cache_status.short_description = "HTML Cache"
 
 
+@admin.register(RaceSeries)
+class RaceSeriesAdmin(admin.ModelAdmin):
+    list_display = ['name', 'race_count', 'first_year', 'last_year', 'key', 'updated_at']
+    search_fields = ['name', 'key']
+    ordering = ['name']
+    readonly_fields = ['created_at', 'updated_at']
+    actions = ['merge_selected_series']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            _race_count=Count('races'),
+            _first_year=Min('races__date'),
+            _last_year=Max('races__date'),
+        )
+
+    @admin.display(description='Races', ordering='_race_count')
+    def race_count(self, obj):
+        return obj._race_count
+
+    @admin.display(description='First', ordering='_first_year')
+    def first_year(self, obj):
+        return obj._first_year.year if obj._first_year else None
+
+    @admin.display(description='Last', ordering='_last_year')
+    def last_year(self, obj):
+        return obj._last_year.year if obj._last_year else None
+
+    @admin.action(description='Merge selected series into the one with most races')
+    def merge_selected_series(self, request, queryset):
+        series_list = list(queryset.annotate(n=Count('races')).order_by('-n', 'id'))
+        if len(series_list) < 2:
+            self.message_user(request, "Select at least two series to merge.")
+            return
+        target, rest = series_list[0], series_list[1:]
+        moved = Race.objects.filter(series__in=rest).update(series=target)
+        for series in rest:
+            series.delete()
+        self.message_user(
+            request,
+            f"Moved {moved} race(s) into '{target.name}' and deleted {len(rest)} series.",
+        )
+
+
 @admin.register(Race)
 class RaceAdmin(admin.ModelAdmin):
-    list_display = ['name', 'event', 'date', 'discipline', 'source', 'race_type', 'location', 'distance_km', 'cache_status']
+    list_display = ['name', 'event', 'series', 'date', 'discipline', 'source', 'race_type', 'location', 'distance_km', 'cache_status']
     list_filter = ['discipline', 'source', 'race_type', 'date', 'location', 'event__status', 'event__source']
-    search_fields = ['name', 'location', 'organizer', 'event__name']
+    search_fields = ['name', 'location', 'organizer', 'event__name', 'series__name']
     date_hierarchy = 'date'
     ordering = ['-date']
     readonly_fields = ['created_at', 'updated_at', 'html_fetched_at']
-    
+    autocomplete_fields = ['series']
+
     # Optimize for large datasets
     list_per_page = 50  # Limit items per page
-    actions = ['delete_selected']  # Explicitly define actions
-    list_select_related = ['event']  # Optimize database queries
+    actions = ['delete_selected', 'group_into_new_series', 'clear_series']  # Explicitly define actions
+    list_select_related = ['event', 'series']  # Optimize database queries
+
+    @admin.action(description='Group selected races into a new series')
+    def group_into_new_series(self, request, queryset):
+        races = list(queryset.order_by('-date'))
+        if len(races) < 2:
+            self.message_user(request, "Select at least two races to form a series.")
+            return
+        name = RaceSeries.strip_year(races[0].name) or races[0].name
+        series = RaceSeries.objects.create(name=name)
+        queryset.update(series=series)
+        self.message_user(request, f"Created series '{series.name}' with {len(races)} race(s).")
+
+    @admin.action(description='Remove selected races from their series')
+    def clear_series(self, request, queryset):
+        cleared = queryset.exclude(series__isnull=True).update(series=None)
+        self.message_user(request, f"Removed {cleared} race(s) from their series.")
     
     def cache_status(self, obj):
         """Show cache status"""

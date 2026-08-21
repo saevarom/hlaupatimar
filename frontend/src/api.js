@@ -75,13 +75,20 @@ export function getRaceResultsTable(raceId, options = {}) {
 
 export function getRaceStats(raceId, options = {}) {
   return fetchJson(`/api/races/${encodeURIComponent(raceId)}/stats`, {
-    gender: options.gender
+    gender: options.gender,
+    compare_to: options.compareTo
   });
 }
 
 export function getEventRaces(raceId, options = {}) {
   return fetchJson(`/api/races/${encodeURIComponent(raceId)}/event-races`, {
     limit: options.limit ?? 20
+  });
+}
+
+export function getSeriesRaces(raceId, options = {}) {
+  return fetchJson(`/api/races/${encodeURIComponent(raceId)}/series-races`, {
+    limit: options.limit ?? 50
   });
 }
 

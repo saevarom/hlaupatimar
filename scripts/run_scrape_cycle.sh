@@ -11,6 +11,7 @@ RESULT_LIMIT="${RESULT_LIMIT:-300}"
 DISCOVERY_TIMEOUT_SECONDS="${DISCOVERY_TIMEOUT_SECONDS:-900}"
 PROCESS_EVENTS_TIMEOUT_SECONDS="${PROCESS_EVENTS_TIMEOUT_SECONDS:-1200}"
 PROCESS_RESULTS_TIMEOUT_SECONDS="${PROCESS_RESULTS_TIMEOUT_SECONDS:-1800}"
+SERIES_TIMEOUT_SECONDS="${SERIES_TIMEOUT_SECONDS:-300}"
 MANAGE_VERBOSITY="${MANAGE_VERBOSITY:-0}"
 
 cd "$APP_DIR"
@@ -49,6 +50,11 @@ run_discovery_corsa() {
 run_processing() {
   run_manage "$PROCESS_EVENTS_TIMEOUT_SECONDS" timataka_process_events --limit "$EVENT_LIMIT"
   run_manage "$PROCESS_RESULTS_TIMEOUT_SECONDS" timataka_process_results --limit "$RESULT_LIMIT"
+  run_series
+}
+
+run_series() {
+  run_manage "$SERIES_TIMEOUT_SECONDS" build_race_series
 }
 
 case "$MODE" in
@@ -65,6 +71,9 @@ case "$MODE" in
   process|processing)
     run_processing
     ;;
+  series)
+    run_series
+    ;;
   full)
     run_discovery_timataka
     run_discovery_corsa
@@ -72,7 +81,7 @@ case "$MODE" in
     ;;
   *)
     echo "Unknown mode: $MODE" >&2
-    echo "Usage: $0 [discovery|discovery-timataka|discovery-corsa|process|full]" >&2
+    echo "Usage: $0 [discovery|discovery-timataka|discovery-corsa|process|series|full]" >&2
     exit 1
     ;;
 esac

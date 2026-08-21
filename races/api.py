@@ -153,7 +153,7 @@ def _with_winning_time(queryset):
         .order_by("finish_time", "id")
         .values("finish_time")[:1]
     )
-    return queryset.annotate(
+    return queryset.select_related("series").annotate(
         winning_time=Subquery(
             winner_subquery,
             output_field=DurationField(),
@@ -579,19 +579,101 @@ def _sort_race_items(race_items: List[Race], order_by: str) -> List[Race]:
     return race_items
 
 
+def _build_series_comparison(
+    race: Race,
+    gender: Optional[str] = None,
+) -> Optional[RaceComparisonSchema]:
+    """
+    Compare a race against the other editions of its series (same race, other years)
+    instead of the generic similar-races cohort. Returns None when the race has no
+    series or too few editions have usable results.
+    """
+    if not race.series_id:
+        return None
+
+    minimum_finishers = 5
+    today = timezone.localdate()
+    editions = list(
+        _public_races()
+        .filter(series_id=race.series_id, date__lte=today)
+        .only("id", "distance_km", "date")
+    )
+    edition_by_id = {int(edition.id): edition for edition in editions}
+    if int(race.id) not in edition_by_id or len(editions) < 2:
+        return None
+
+    results_queryset = Result.objects.filter(
+        race_id__in=list(edition_by_id),
+        status="finished",
+        finish_time__isnull=False,
+    )
+    normalized_gender = (gender or "").strip().upper()
+    if normalized_gender in {"F", "M"}:
+        results_queryset = results_queryset.filter(runner__gender=normalized_gender)
+
+    seconds_by_race_id: Dict[int, List[float]] = defaultdict(list)
+    for race_id, finish_time in results_queryset.values_list("race_id", "finish_time").order_by("race_id", "finish_time"):
+        seconds_by_race_id[int(race_id)].append(float(finish_time.total_seconds()))
+
+    edition_rows: Dict[int, Dict[str, float]] = {}
+    for edition_id, sorted_seconds in seconds_by_race_id.items():
+        if len(sorted_seconds) < minimum_finishers:
+            continue
+        median_seconds = _percentile_seconds(sorted_seconds, 0.50)
+        if median_seconds is None:
+            continue
+        if not _is_plausible_race_performance(
+            edition_by_id[edition_id],
+            winner_seconds=sorted_seconds[0],
+            median_seconds=median_seconds,
+        ):
+            continue
+        edition_rows[edition_id] = {
+            "winner_seconds": sorted_seconds[0],
+            "median_seconds": median_seconds,
+            "finishers": len(sorted_seconds),
+        }
+
+    current_row = edition_rows.get(int(race.id))
+    peer_rows = [row for edition_id, row in edition_rows.items() if edition_id != int(race.id)]
+    if not current_row or not peer_rows:
+        return None
+
+    return RaceComparisonSchema(
+        scope="series",
+        cohort_label=race.series.name,
+        cohort_race_count=len(edition_rows),
+        finishers_in_race=int(current_row["finishers"]),
+        gender_label=_race_comparison_gender_label(gender),
+        winner=_build_race_comparison_metric(
+            float(current_row["winner_seconds"]),
+            [float(row["winner_seconds"]) for row in peer_rows],
+        ),
+        median=_build_race_comparison_metric(
+            float(current_row["median_seconds"]),
+            [float(row["median_seconds"]) for row in peer_rows],
+        ),
+    )
+
+
 def _build_race_comparison(
     race: Race,
     finished_seconds: List[float],
     gender: Optional[str] = None,
+    scope: str = "similar",
 ) -> Optional[RaceComparisonSchema]:
     if not finished_seconds:
         return None
+
+    if scope == "series":
+        return _build_series_comparison(race, gender=gender)
 
     speed_data = _build_race_speed_data([race], gender=gender).get(int(race.id))
     if not speed_data:
         return None
 
     return RaceComparisonSchema(
+        scope="similar",
         cohort_label=str(speed_data["cohort_label"]),
         cohort_race_count=int(speed_data["cohort_race_count"]),
         finishers_in_race=int(speed_data["finishers_in_race"]),
@@ -813,8 +895,8 @@ def list_races(
     offset: int = 0
 ):
     """List all races with optional filtering"""
-    queryset = _public_races()
-    
+    queryset = _public_races().select_related("series")
+
     if race_type:
         queryset = queryset.filter(race_type=race_type)
     if location:
@@ -906,7 +988,24 @@ def list_event_races(request, race_id: int, limit: int = 20):
     return (
         _public_races().filter(event_id=race.event_id)
         .exclude(id=race.id)
+        .select_related("series")
         .order_by("date", "distance_km", "name")[:safe_limit]
+    )
+
+
+@router.get("/{race_id}/series-races", response=List[RaceSchema])
+def list_series_races(request, race_id: int, limit: int = 50):
+    """List other editions of the same race series (same race, other years)."""
+    race = get_object_or_404(_public_races(), id=race_id)
+    if not race.series_id:
+        return []
+
+    safe_limit = max(1, min(limit, 100))
+    return (
+        _public_races().filter(series_id=race.series_id)
+        .exclude(id=race.id)
+        .select_related("series")
+        .order_by("-date", "name")[:safe_limit]
     )
 
 
@@ -1165,9 +1264,14 @@ def get_runner_detail(request, runner_id: str):
 
 
 @router.get("/{race_id}/stats", response=RaceStatsSchema)
-def get_race_stats(request, race_id: int, gender: Optional[str] = None):
+def get_race_stats(
+    request,
+    race_id: int,
+    gender: Optional[str] = None,
+    compare_to: Optional[str] = None,
+):
     """Get aggregate MVP statistics for a race."""
-    race = get_object_or_404(_public_races(), id=race_id)
+    race = get_object_or_404(_public_races().select_related("series"), id=race_id)
     queryset = race.results.select_related("runner").all()
     if gender and gender.upper() in {"F", "M"}:
         queryset = queryset.filter(runner__gender=gender.upper())
@@ -1341,10 +1445,12 @@ def get_race_stats(request, race_id: int, gender: Optional[str] = None):
         )
     )
 
+    comparison_scope = "series" if (compare_to or "").strip().lower() == "series" else "similar"
     comparison = _build_race_comparison(
         race=race,
         finished_seconds=finished_seconds,
         gender=gender,
+        scope=comparison_scope,
     )
 
     return RaceStatsSchema(

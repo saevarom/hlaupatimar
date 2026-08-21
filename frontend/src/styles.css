@@ -176,6 +176,13 @@ a:hover {
   flex-wrap: wrap;
 }
 
+.section-head-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
 .section-head-link {
   border: 0;
   background: transparent;
@@ -394,6 +401,11 @@ button:disabled {
 .seg-lg button {
   font-size: 14px;
   padding: 11px 16px;
+}
+
+.seg-compact button {
+  font-size: 12px;
+  padding: 5px 10px;
 }
 
 .seg-row {
@@ -960,6 +972,14 @@ button:disabled {
   margin: 4px 0 16px;
   font-size: 13px;
   color: var(--faint);
+}
+
+.comparison-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .comparison-list {
