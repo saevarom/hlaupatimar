@@ -610,6 +610,8 @@ class CorsaScraper:
         if not isinstance(participants, list):
             return []
 
+        splits_count = self._extract_splits_count(normalized, end)
+
         def _time_ms_to_seconds(value):
             # Newer corsa pages ship gunTime/chipTime as arrays of split times
             # in milliseconds (finish = last element); older ones as a single int.
@@ -621,6 +623,7 @@ class CorsaScraper:
                 return None
 
         results = []
+        skipped_in_progress = 0
         for participant in participants:
             if not isinstance(participant, dict):
                 continue
@@ -638,8 +641,23 @@ class CorsaScraper:
                 gun_time_seconds = None
                 chip_time_seconds = None
             else:
-                gun_time_seconds = _time_ms_to_seconds(participant.get('gunTime'))
-                chip_time_seconds = _time_ms_to_seconds(participant.get('chipTime'))
+                gun_raw = participant.get('gunTime')
+                chip_raw = participant.get('chipTime')
+                if splits_count:
+                    # During a live race corsa ships the same payload with only
+                    # the splits each runner has passed so far (and no status
+                    # field), so the last array element is a checkpoint time,
+                    # not a finish. Only runners with a time at every timing
+                    # point have actually finished.
+                    recorded = max(
+                        len(gun_raw) if isinstance(gun_raw, list) else 0,
+                        len(chip_raw) if isinstance(chip_raw, list) else 0,
+                    )
+                    if (isinstance(gun_raw, list) or isinstance(chip_raw, list)) and recorded < splits_count:
+                        skipped_in_progress += 1
+                        continue
+                gun_time_seconds = _time_ms_to_seconds(gun_raw)
+                chip_time_seconds = _time_ms_to_seconds(chip_raw)
 
             rank_raw = participant.get('rankOverall')
             try:
@@ -663,7 +681,40 @@ class CorsaScraper:
             if result['name']:
                 results.append(result)
 
+        if skipped_in_progress:
+            logger.info(
+                f"Skipped {skipped_in_progress} participants still on course "
+                f"(live race snapshot with {splits_count} timing points)"
+            )
+
         return results
+
+    def _extract_splits_count(self, normalized: str, search_from: int = 0) -> Optional[int]:
+        """
+        Extract the number of timing points from the race-level "splits" metadata
+        that follows the participants array in corsa's Next.js payload.
+
+        Returns None when the metadata is missing or unparseable.
+        """
+        marker_pos = normalized.find('"splits":[', search_from)
+        if marker_pos < 0:
+            marker_pos = normalized.find('"splits":[')
+        if marker_pos < 0:
+            return None
+
+        start = normalized.find('[', marker_pos)
+        end = normalized.find(']', start)
+        if start < 0 or end < 0:
+            return None
+
+        try:
+            splits = json.loads(normalized[start:end + 1])
+        except json.JSONDecodeError:
+            return None
+
+        if isinstance(splits, list) and splits and all(isinstance(s, dict) for s in splits):
+            return len(splits)
+        return None
 
     def _extract_results_from_script(self, script_content: str) -> List[Dict]:
         """

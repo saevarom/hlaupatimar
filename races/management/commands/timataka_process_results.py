@@ -456,6 +456,12 @@ class Command(BaseCommand):
             if force_refresh is None:
                 force_refresh = self.force_refresh
 
+            # Recent races are revisited to pick up late results, but reusing
+            # cached_html would just re-parse the same snapshot forever (e.g. a
+            # mid-race scrape from earlier in the day). Always refetch them.
+            if not force_refresh and race and race.date and race.date >= self._recent_refresh_cutoff():
+                force_refresh = True
+
             # Use the appropriate scraper based on race source (shared service so
             # the corsa scraper reuses one headless browser across fetches)
             service = self.service
