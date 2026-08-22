@@ -120,13 +120,23 @@ class ScrapingService:
         # Normalize result data based on source
         normalized_data = self._normalize_result_data(result_data, race.source)
         incoming_gender = gender[0].upper() if gender else normalized_data.get('gender', '')
-        
-        # Get or create runner
-        runner = self._get_or_create_runner(
-            normalized_data['name'], 
-            normalized_data.get('year'),
-            incoming_gender
+
+        # Within a race the bib is the stable identity. Runner matching can
+        # drift between scrapes (e.g. a later race creates a richer profile
+        # for the same name), so rebinding by runner alone would duplicate
+        # the participant. Reuse the existing row for this bib instead.
+        existing_by_bib = self._find_existing_result_by_bib(
+            race, normalized_data.get('bib_number', ''), normalized_data['name']
         )
+        if existing_by_bib is not None:
+            runner = existing_by_bib.runner
+        else:
+            # Get or create runner
+            runner = self._get_or_create_runner(
+                normalized_data['name'],
+                normalized_data.get('year'),
+                incoming_gender
+            )
 
         # Corsa includes explicit participant gender; reconcile stale runner gender on conflict.
         if (
@@ -149,18 +159,21 @@ class ScrapingService:
             )
         
         # Create or get result (prevent duplicates for same runner in same race)
-        result, result_created = Result.objects.get_or_create(
-            race=race,
-            runner=runner,
-            defaults={
-                'bib_number': normalized_data.get('bib_number', ''),
-                'club': normalized_data.get('club', ''),
-                'finish_time': normalized_data['finish_time'],
-                'chip_time': normalized_data.get('chip_time'),
-                'time_behind': normalized_data.get('time_behind'),
-                'status': normalized_data.get('status', 'finished')
-            }
-        )
+        if existing_by_bib is not None:
+            result, result_created = existing_by_bib, False
+        else:
+            result, result_created = Result.objects.get_or_create(
+                race=race,
+                runner=runner,
+                defaults={
+                    'bib_number': normalized_data.get('bib_number', ''),
+                    'club': normalized_data.get('club', ''),
+                    'finish_time': normalized_data['finish_time'],
+                    'chip_time': normalized_data.get('chip_time'),
+                    'time_behind': normalized_data.get('time_behind'),
+                    'status': normalized_data.get('status', 'finished')
+                }
+            )
         
         # If result already existed, optionally update fields
         if not result_created:
@@ -291,9 +304,27 @@ class ScrapingService:
                 'rank': result_data.get('rank', 0),
             }
     
+    @staticmethod
+    def _normalize_runner_name(name: str) -> str:
+        return re.sub(r'\s+', ' ', (name or '')).strip()
+
+    @classmethod
+    def _names_equivalent(cls, a: str, b: str) -> bool:
+        return cls._normalize_runner_name(a).casefold() == cls._normalize_runner_name(b).casefold()
+
+    def _find_existing_result_by_bib(self, race: Race, bib_number: str, name: str) -> Optional[Result]:
+        """Find this participant's existing result row by bib within a race."""
+        if not bib_number:
+            return None
+        for candidate in Result.objects.filter(race=race, bib_number=bib_number).select_related('runner'):
+            if candidate.runner and self._names_equivalent(candidate.runner.name, name):
+                return candidate
+        return None
+
     def _get_or_create_runner(self, name: str, birth_year: Optional[int], gender: str = '') -> Runner:
         """Get or create a runner by name and birth year"""
         created = False  # Initialize created variable
+        name = self._normalize_runner_name(name)
 
         if birth_year:
             stable_id = Runner.build_stable_id(name, birth_year, gender)
@@ -306,13 +337,26 @@ class ScrapingService:
         
         # Try to find existing runner by name and birth year
         if birth_year:
-            runner, created = Runner.objects.get_or_create(
-                name=name,
-                birth_year=birth_year,
-                defaults={'nationality': 'ISL', 'gender': gender}
-            )
-            # Update gender if not set and we have gender info
-            if not created and gender and not runner.gender:
+            runner = Runner.objects.filter(name=name, birth_year=birth_year).first()
+            if runner is None:
+                # Sources that omitted birth years (e.g. older corsa pages)
+                # created name-only profiles; adopt one instead of creating a
+                # duplicate profile for the same person.
+                runner = Runner.objects.filter(name=name, birth_year__isnull=True).first()
+                if runner is not None:
+                    runner.birth_year = birth_year
+                    if gender and not runner.gender:
+                        runner.gender = gender
+                    runner.save()
+            if runner is None:
+                runner = Runner.objects.create(
+                    name=name,
+                    birth_year=birth_year,
+                    nationality='ISL',
+                    gender=gender
+                )
+                created = True
+            elif gender and not runner.gender:
                 runner.gender = gender
                 runner.save()
         else:
