@@ -101,6 +101,42 @@ class CorsaLiveResultsTests(SimpleTestCase):
         self.assertIsNone(results[0]['gun_time_seconds'])
         self.assertIsNone(results[0]['net_time_seconds'])
 
+    def test_fractional_seconds_round_up_like_official_results(self):
+        # Corsa displays 44:02 (43:49 chip) for 2641043/2628749 ms; storing
+        # truncated values showed runners one second faster than official.
+        from races.services import ScrapingService
+        normalized = ScrapingService()._normalize_result_data(
+            {
+                'name': 'Magnus K',
+                'bib_number': '1639',
+                'gender': 'male',
+                'gun_time_seconds': 2641.043,
+                'net_time_seconds': 2628.749,
+                'rank_overall': 128,
+                'status': None,
+            },
+            'corsa.is',
+        )
+        self.assertEqual(normalized['finish_time'], '00:44:02')
+        self.assertEqual(normalized['chip_time'], '00:43:49')
+
+    def test_exact_second_times_do_not_round_up(self):
+        from races.services import ScrapingService
+        normalized = ScrapingService()._normalize_result_data(
+            {
+                'name': 'Exact Runner',
+                'bib_number': '1',
+                'gender': 'female',
+                'gun_time_seconds': 2641.0,
+                'net_time_seconds': 2628.0,
+                'rank_overall': 1,
+                'status': None,
+            },
+            'corsa.is',
+        )
+        self.assertEqual(normalized['finish_time'], '00:44:01')
+        self.assertEqual(normalized['chip_time'], '00:43:48')
+
     def test_dns_rows_still_skipped(self):
         participants = [
             {"id": 1, "name": "No Show", "bib": "9", "gender": "male",

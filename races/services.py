@@ -1,5 +1,6 @@
 from typing import List, Dict, Optional
 import logging
+import math
 from datetime import datetime
 import re
 import requests
@@ -217,7 +218,10 @@ class ScrapingService:
                     return None
                 if value <= 0:
                     return None
-                total_seconds = int(value)
+                # Race times round fractional seconds UP (World Athletics
+                # convention, matches what corsa displays); truncating showed
+                # times one second faster than the official result.
+                total_seconds = math.ceil(value)
                 hours = int(total_seconds // 3600)
                 minutes = int((total_seconds % 3600) // 60)
                 seconds = int(total_seconds % 60)
