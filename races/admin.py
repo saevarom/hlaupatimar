@@ -11,8 +11,16 @@ from .models import (
     Result,
     Runner,
     RunnerAlias,
+    SourceVisibility,
     Split,
 )
+
+
+@admin.register(SourceVisibility)
+class SourceVisibilityAdmin(admin.ModelAdmin):
+    list_display = ['source', 'is_public', 'notes', 'updated_at']
+    list_editable = ['is_public']
+    list_filter = ['is_public']
 
 
 @admin.register(Runner)

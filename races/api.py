@@ -1,7 +1,7 @@
 from ninja import Router, File
 from ninja.files import UploadedFile
 from django.shortcuts import get_object_or_404
-from django.db.models import Q, Count, Case, When, IntegerField, OuterRef, Subquery, DurationField
+from django.db.models import Q, Count, Case, When, Exists, IntegerField, OuterRef, Subquery, DurationField
 from django.http import Http404
 from django.http import JsonResponse
 from django.core.exceptions import ValidationError
@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from django.utils import timezone
 from collections import defaultdict
 
-from .models import Event, Race, RaceCorrectionSuggestion, Result, Split, Runner, RunnerAlias
+from .models import Event, Race, RaceCorrectionSuggestion, Result, Split, Runner, RunnerAlias, SourceVisibility
 from .schemas import (
     RaceSchema, RaceCreateSchema, RaceListFilterSchema,
     ResultSchema, ResultCreateSchema,
@@ -133,6 +133,8 @@ def _get_profile_race_counts(runners: List[Runner]) -> Dict[int, int]:
     for runner_id, race_id in Result.objects.filter(
         runner_id__in=all_profile_runner_ids,
         race__discipline='running',
+    ).exclude(
+        race__source__in=SourceVisibility.hidden_sources(),
     ).values_list("runner_id", "race_id").distinct():
         for canonical_id in canonical_ids_by_runner_id.get(runner_id, ()):
             race_ids_by_canonical[canonical_id].add(race_id)
@@ -829,11 +831,19 @@ def list_latest_events(request, limit: int = 12):
         _public_events()
         .filter(races__discipline='running')
         .exclude(date=placeholder_date)
-        .annotate(race_count=Count("races", filter=Q(races__discipline='running'), distinct=True))
+        .annotate(
+            race_count=Count(
+                "races",
+                filter=Q(races__discipline='running')
+                & ~Q(races__source__in=SourceVisibility.hidden_sources()),
+                distinct=True,
+            )
+        )
         .annotate(
             result_count=Count(
                 "races__results",
-                filter=Q(races__discipline='running'),
+                filter=Q(races__discipline='running')
+                & ~Q(races__source__in=SourceVisibility.hidden_sources()),
                 distinct=True,
             )
         )
@@ -1153,12 +1163,16 @@ def search_runners(
         is_active=True,
         alias_runner_id__isnull=False,
     ).values_list("alias_runner_id", flat=True)
+    visible_running_results = Result.objects.filter(
+        runner_id=OuterRef("pk"),
+        race__discipline='running',
+    ).exclude(race__source__in=SourceVisibility.hidden_sources())
     queryset = Runner.objects.exclude(
         Q(source_aliases__is_active=True)
         | Q(stable_id__in=alias_stable_subquery)
         | Q(id__in=alias_runner_id_subquery)
     ).filter(
-        Q(results__race__discipline='running') | Q(canonical_aliases__is_active=True)
+        Q(Exists(visible_running_results)) | Q(canonical_aliases__is_active=True)
     ).distinct()
     
     # Apply filters
@@ -1220,6 +1234,7 @@ def get_runner_detail(request, runner_id: str):
     race_history_results = list(
         runner.get_race_history()
         .filter(race__discipline='running')
+        .exclude(race__source__in=SourceVisibility.hidden_sources())
     )
     race_history = []
     for result in race_history_results:
