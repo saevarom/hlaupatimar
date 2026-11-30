@@ -429,9 +429,40 @@ class RaceSeries(models.Model):
         return self.name
 
 
+class SourceVisibility(models.Model):
+    """
+    Per-source switch controlling whether a source's content is publicly visible.
+
+    A source without a row is visible by default. Set is_public=False to hide
+    all events, races, and results from that source on public endpoints
+    (e.g. while awaiting consent from the source website). Ingestion and
+    admin continue to see everything through the default managers.
+    """
+
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, unique=True)
+    is_public = models.BooleanField(default=True, db_index=True)
+    notes = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['source']
+        verbose_name_plural = 'source visibility'
+
+    @classmethod
+    def hidden_sources(cls):
+        """Lazy queryset of hidden source keys, usable in __in lookups."""
+        return cls.objects.filter(is_public=False).values_list('source', flat=True)
+
+    def __str__(self):
+        return f"{self.source} ({'public' if self.is_public else 'hidden'})"
+
+
 class RaceQuerySet(models.QuerySet):
     def public(self):
-        return self.filter(discipline='running')
+        return self.filter(discipline='running').exclude(
+            source__in=SourceVisibility.hidden_sources()
+        )
 
 
 class PublicRaceManager(models.Manager.from_queryset(RaceQuerySet)):
@@ -441,7 +472,9 @@ class PublicRaceManager(models.Manager.from_queryset(RaceQuerySet)):
 
 class EventQuerySet(models.QuerySet):
     def public(self):
-        return self.filter(discipline='running')
+        return self.filter(discipline='running').exclude(
+            source__in=SourceVisibility.hidden_sources()
+        )
 
 
 class PublicEventManager(models.Manager.from_queryset(EventQuerySet)):
