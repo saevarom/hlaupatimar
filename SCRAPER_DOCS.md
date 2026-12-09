@@ -45,32 +45,6 @@ python manage.py timataka_scrape_file --file sample_data/tindahlaup-2025.html --
 
 ### API Endpoints
 
-#### POST /api/races/scrape
-Scrape race data from HTML content.
-
-**Request Body:**
-```json
-{
-  "html_content": "<html>...</html>",
-  "source_url": "https://timataka.net/example",
-  "save_to_db": true,
-  "overwrite_existing": false
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Scraped 4 races, saved 4, skipped 0, errors 0",
-  "scraped": 4,
-  "saved": 4,
-  "skipped": 0,
-  "errors": 0,
-  "races": [...]
-}
-```
-
 #### GET /api/races/scrape/supported-types
 Get list of supported race types.
 
