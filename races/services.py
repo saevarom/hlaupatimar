@@ -649,8 +649,10 @@ class ScrapingService:
             # Process each discovered event
             for event_info in discovered_events:
                 try:
-                    # Check if event already exists (by URL)
-                    existing_event = Event.objects.filter(url=event_info['url']).first()
+                    # Check if event already exists. The stored URL may be the
+                    # event page or its results page, depending on what the
+                    # page looked like when it was first discovered.
+                    existing_event = self._find_existing_timataka_event(event_info['url'])
                     
                     if existing_event:
                         # Check if we should update the date
@@ -713,7 +715,48 @@ class ScrapingService:
             logger.error(f"Unexpected error in event discovery: {str(e)}")
             raise TimatakaScrapingError(f"Service error: {str(e)}")
     
+    @staticmethod
+    def timataka_event_key(url: str) -> str:
+        """
+        Identity of a Timataka event, independent of which page was linked.
+
+        The event page (`/slug/`) and its results or start-list page
+        (`/slug/urslit/`, `/slug/raslisti/`) are the same event. Links that
+        name a specific race (`?race=N`) are kept distinct.
+        """
+        key = (url or '').strip()
+        key = re.sub(r'^https?://(?:www\.)?', '', key, flags=re.IGNORECASE)
+        base, _, query = key.partition('?')
+        base = re.sub(r'/(?:urslit|raslisti)/?$', '', base.rstrip('/'), flags=re.IGNORECASE)
+        base = base.rstrip('/').lower()
+        race_match = re.search(r'(?:^|&)race=(\d+)', query)
+        return f"{base}?race={race_match.group(1)}" if race_match else base
+
+    def _find_existing_timataka_event(self, url: str) -> Optional[Event]:
+        """
+        Find the stored event for a discovered link.
+
+        Discovery stores a normalised URL: `/urslit/` is appended while the
+        event page has no race links, and the bare URL is kept once it has
+        them. Matching on the exact URL therefore missed events whose page
+        changed after they were first discovered, and created a duplicate.
+        """
+        event = Event.objects.filter(url=url).first()
+        if event is not None:
+            return event
+
+        key = self.timataka_event_key(url)
+        if not key:
+            return None
+        slug_base = key.partition('?')[0]
+        candidates = Event.objects.filter(url__icontains=slug_base).exclude(source='corsa.is').order_by('id')
+        for candidate in candidates:
+            if self.timataka_event_key(candidate.url) == key:
+                return candidate
+        return None
+
     def _create_event_from_discovery(self, event_info: Dict, cache_html: bool = False) -> Event:
+
         """Create an Event object from discovered event information"""
         # Extract basic information
         name = event_info['name']
