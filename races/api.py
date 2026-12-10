@@ -3,8 +3,10 @@ from django.shortcuts import get_object_or_404
 from django.db.models import Aggregate, Q, Count, Case, F, Min, When, Exists, IntegerField, OuterRef, Subquery, DurationField
 from django.http import Http404
 from django.http import JsonResponse
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from typing import Dict, List, Optional
+import hashlib
 from datetime import date, timedelta
 from django.utils import timezone
 from collections import defaultdict
@@ -966,14 +968,91 @@ def get_race(request, race_id: int):
     return get_object_or_404(_public_races(), id=race_id)
 
 
+# Limits for the anonymous correction-suggestion endpoint.
+SUGGESTION_MAX_COMMENT_LENGTH = 2000
+SUGGESTION_MAX_NAME_LENGTH = 120
+SUGGESTION_MAX_PER_CLIENT_PER_HOUR = 5
+SUGGESTION_MAX_PENDING_PER_RACE = 5
+SUGGESTION_MAX_PER_HOUR = 30
+
+
+def _client_ip(request) -> str:
+    # nginx overwrites X-Real-IP with the peer address; X-Forwarded-For can
+    # carry values supplied by the client, so it is not used.
+    return (
+        request.META.get("HTTP_X_REAL_IP")
+        or request.META.get("REMOTE_ADDR")
+        or ""
+    ).strip()
+
+
+def _suggestion_client_over_limit(request) -> bool:
+    """Count this attempt against the client's hourly budget."""
+    client_ip = _client_ip(request)
+    if not client_ip:
+        return False
+    # The address is hashed so it is never stored, even in the cache.
+    key = "suggestion-rate:" + hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+    cache.add(key, 0, timeout=3600)
+    try:
+        attempts = cache.incr(key)
+    except ValueError:
+        # The entry expired between add() and incr().
+        cache.set(key, 1, timeout=3600)
+        attempts = 1
+    return attempts > SUGGESTION_MAX_PER_CLIENT_PER_HOUR
+
+
+def _too_many_requests(message: str) -> JsonResponse:
+    response = JsonResponse({"detail": message}, status=429)
+    response["Retry-After"] = "3600"
+    return response
+
+
 @router.post("/{race_id}/correction-suggestions", response=RaceCorrectionSuggestionSchema)
+
 def create_race_correction_suggestion(
     request,
     race_id: int,
     payload: RaceCorrectionSuggestionCreateSchema,
 ):
     race = get_object_or_404(_public_races(), id=race_id)
+
+    comment = (payload.comment or "").strip()
+    submitter_name = (payload.submitter_name or "").strip()
+    if len(comment) > SUGGESTION_MAX_COMMENT_LENGTH:
+        return JsonResponse(
+            {"detail": f"Athugasemd má vera að hámarki {SUGGESTION_MAX_COMMENT_LENGTH} stafir."},
+            status=400,
+        )
+    if len(submitter_name) > SUGGESTION_MAX_NAME_LENGTH:
+        return JsonResponse(
+            {"detail": f"Nafn má vera að hámarki {SUGGESTION_MAX_NAME_LENGTH} stafir."},
+            status=400,
+        )
+
+    # The endpoint is anonymous, so cap how much one client, one race and the
+    # site as a whole can accumulate. The last two are counted in the database
+    # and hold across worker processes.
+    if _suggestion_client_over_limit(request):
+        return _too_many_requests("Of margar tillögur hafa borist frá þér. Reyndu aftur síðar.")
+    if (
+        RaceCorrectionSuggestion.objects.filter(race=race, status="pending").count()
+        >= SUGGESTION_MAX_PENDING_PER_RACE
+    ):
+        return _too_many_requests(
+            "Þetta hlaup á nú þegar nokkrar tillögur sem bíða yfirferðar. Reyndu aftur síðar."
+        )
+    if (
+        RaceCorrectionSuggestion.objects.filter(
+            created_at__gte=timezone.now() - timedelta(hours=1)
+        ).count()
+        >= SUGGESTION_MAX_PER_HOUR
+    ):
+        return _too_many_requests("Of margar tillögur hafa borist nýlega. Reyndu aftur síðar.")
+
     suggestion = RaceCorrectionSuggestion(
+
         race=race,
         current_surface_type=race.surface_type,
         current_distance_km=race.distance_km,
@@ -983,8 +1062,8 @@ def create_race_correction_suggestion(
         suggested_distance_km=payload.suggested_distance_km,
         suggested_discipline=(payload.suggested_discipline or "").strip(),
         suggested_race_type=(payload.suggested_race_type or "").strip(),
-        comment=(payload.comment or "").strip(),
-        submitter_name=(payload.submitter_name or "").strip(),
+        comment=comment,
+        submitter_name=submitter_name,
         submitter_email=(payload.submitter_email or "").strip(),
     )
     try:
