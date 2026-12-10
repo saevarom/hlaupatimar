@@ -460,7 +460,7 @@ class SourceVisibility(models.Model):
 
 class RaceQuerySet(models.QuerySet):
     def public(self):
-        return self.filter(discipline='running').exclude(
+        return self.filter(discipline='running', is_hidden=False).exclude(
             source__in=SourceVisibility.hidden_sources()
         )
 
@@ -694,7 +694,20 @@ class Race(models.Model):
     entry_fee = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
     currency = models.CharField(max_length=3, default='ISK')
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default='timataka.net', help_text="Source website")
-    
+
+    # Per-race visibility: hides a race whose source data is known to be wrong
+    # (e.g. split times published as finish times). Survives reprocessing.
+    is_hidden = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Hide this race and its results from all public endpoints.",
+    )
+    hidden_reason = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Why the race is hidden (shown in admin only).",
+    )
+
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

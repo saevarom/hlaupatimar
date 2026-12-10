@@ -109,8 +109,8 @@ class RaceSeriesAdmin(admin.ModelAdmin):
 
 @admin.register(Race)
 class RaceAdmin(admin.ModelAdmin):
-    list_display = ['name', 'event', 'series', 'date', 'discipline', 'source', 'race_type', 'location', 'distance_km', 'cache_status']
-    list_filter = ['discipline', 'source', 'race_type', 'date', 'location', 'event__status', 'event__source']
+    list_display = ['name', 'event', 'series', 'date', 'discipline', 'source', 'race_type', 'location', 'distance_km', 'is_hidden', 'cache_status']
+    list_filter = ['is_hidden', 'discipline', 'source', 'race_type', 'date', 'location', 'event__status', 'event__source']
     search_fields = ['name', 'location', 'organizer', 'event__name', 'series__name']
     date_hierarchy = 'date'
     ordering = ['-date']
