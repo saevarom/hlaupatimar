@@ -2,6 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getLatestEvents, searchRaces, searchRunners } from "../api";
 import { formatDateDayMonth, formatDateWithWeekday, formatDuration } from "../lib/time";
 
+const SEARCH_MODES = [
+  { value: "runners", label: "Hlauparar" },
+  { value: "races", label: "Hlaup" }
+];
+
+function initialSearchMode(search) {
+  const hasRunnerCriteria =
+    (search?.q || "").trim().length > 0 || search?.gender || search?.birthYear;
+  const hasRaceCriteria =
+    (search?.raceQ || "").trim().length > 0 ||
+    search?.raceType ||
+    search?.raceSurface ||
+    search?.raceRequireSpeed;
+  return hasRaceCriteria && !hasRunnerCriteria ? "races" : "runners";
+}
+
 const GENDER_SEGMENTS = [
   { value: "", label: "Öll" },
   { value: "F", label: "Konur" },
@@ -25,6 +41,7 @@ export default function SearchPage({
   onSelectRunner,
   onOpenRaceList
 }) {
+  const [searchMode, setSearchMode] = useState(() => initialSearchMode(initialSearch));
   const [q, setQ] = useState(initialSearch?.q || "");
   const [gender, setGender] = useState(initialSearch?.gender || "");
   const [birthYear, setBirthYear] = useState(initialSearch?.birthYear || "");
@@ -178,6 +195,12 @@ export default function SearchPage({
       nextQ.trim().length > 0 || nextGender.length > 0 || nextBirthYear.length > 0;
     const hasRaceCriteria =
       nextRaceQ.trim().length > 0 || nextRaceType || nextRaceSurface || nextRaceRequireSpeed;
+
+    if (hasRaceCriteria && !hasRunnerCriteria) {
+      setSearchMode("races");
+    } else if (hasRunnerCriteria && !hasRaceCriteria) {
+      setSearchMode("runners");
+    }
 
     if (!hasRunnerCriteria && !hasRaceCriteria) {
       syncingFromRouteRef.current = false;
@@ -361,90 +384,165 @@ export default function SearchPage({
       </header>
 
       <section className="card card-pad-lg home-search-card">
-        <form className="home-search-form" onSubmit={onSubmit}>
-          <label className="field">
-            Nafn
-            <input
-              type="search"
-              placeholder="Prófaðu: Anna, Jón, Guðrún..."
-              value={q}
-              onChange={(event) => setQ(event.target.value)}
-            />
-          </label>
+        <div className="seg home-search-tabs" role="tablist" aria-label="Leita að">
+          {SEARCH_MODES.map((mode) => (
+            <button
+              key={mode.value}
+              type="button"
+              role="tab"
+              aria-selected={searchMode === mode.value}
+              className={searchMode === mode.value ? "seg-active" : ""}
+              onClick={() => setSearchMode(mode.value)}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
 
-          <div className="field">
-            Kyn
-            <div className="seg seg-lg">
-              {GENDER_SEGMENTS.map((segment) => (
-                <button
-                  key={segment.value || "all"}
-                  type="button"
-                  className={gender === segment.value ? "seg-active" : ""}
-                  onClick={() => setGender(segment.value)}
-                >
-                  {segment.label}
-                </button>
-              ))}
-            </div>
-          </div>
+        {searchMode === "runners" ? (
+          <>
+            <form className="home-search-form" onSubmit={onSubmit}>
+              <label className="field">
+                Nafn
+                <input
+                  type="search"
+                  placeholder="Prófaðu: Anna, Jón, Guðrún..."
+                  value={q}
+                  onChange={(event) => setQ(event.target.value)}
+                />
+              </label>
 
-          <label className="field">
-            Fæðingarár
-            <input
-              type="number"
-              min="1900"
-              max="2026"
-              placeholder="1988"
-              value={birthYear}
-              onChange={(event) => setBirthYear(event.target.value)}
-            />
-          </label>
-
-          <button className="btn-primary" type="submit" disabled={!canSearch || loading}>
-            {loading ? "Leita..." : "Leita"}
-          </button>
-        </form>
-
-        {error ? <p className="error">{error}</p> : null}
-
-        {hasSearched ? (
-          <div className="home-results">
-            <div className="gt-head cols-runners">
-              <span>Nafn</span>
-              <span title="Fæðingarár">F.ár</span>
-              <span>Kyn</span>
-              <span className="ta-r">Hlaup</span>
-              <span />
-            </div>
-            {results.map((runner) => {
-              const runnerKey = runner.stable_id || runner.id;
-              return (
-                <div className="gt-row cols-runners" key={runnerKey}>
-                  <button
-                    className="link-button"
-                    onClick={() => onSelectRunner(runnerKey)}
-                    type="button"
-                  >
-                    {runner.name}
-                  </button>
-                  <span className="cell-mono-md">{runner.birth_year ?? "-"}</span>
-                  <span className="cell-muted">{birtaKyn(runner.gender)}</span>
-                  <span className="ta-r cell-mono-md">{runner.total_races}</span>
-                  <button
-                    className="link-button link-button-accent ta-r"
-                    onClick={() => onSelectRunner(runnerKey)}
-                    type="button"
-                  >
-                    Skoða →
-                  </button>
+              <div className="field">
+                Kyn
+                <div className="seg seg-lg">
+                  {GENDER_SEGMENTS.map((segment) => (
+                    <button
+                      key={segment.value || "all"}
+                      type="button"
+                      className={gender === segment.value ? "seg-active" : ""}
+                      onClick={() => setGender(segment.value)}
+                    >
+                      {segment.label}
+                    </button>
+                  ))}
                 </div>
-              );
-            })}
-            {!loading && results.length === 0 ? (
-              <p className="quiet">Enginn hlaupari fannst fyrir þessa leit.</p>
+              </div>
+
+              <label className="field">
+                Fæðingarár
+                <input
+                  type="number"
+                  min="1900"
+                  max="2026"
+                  placeholder="1988"
+                  value={birthYear}
+                  onChange={(event) => setBirthYear(event.target.value)}
+                />
+              </label>
+
+              <button className="btn-primary" type="submit" disabled={!canSearch || loading}>
+                {loading ? "Leita..." : "Leita"}
+              </button>
+            </form>
+
+            {error ? <p className="error">{error}</p> : null}
+
+            {hasSearched ? (
+              <div className="home-results">
+                <div className="gt-head cols-runners">
+                  <span>Nafn</span>
+                  <span title="Fæðingarár">F.ár</span>
+                  <span>Kyn</span>
+                  <span className="ta-r">Hlaup</span>
+                  <span />
+                </div>
+                {results.map((runner) => {
+                  const runnerKey = runner.stable_id || runner.id;
+                  return (
+                    <div className="gt-row cols-runners" key={runnerKey}>
+                      <button
+                        className="link-button"
+                        onClick={() => onSelectRunner(runnerKey)}
+                        type="button"
+                      >
+                        {runner.name}
+                      </button>
+                      <span className="cell-mono-md">{runner.birth_year ?? "-"}</span>
+                      <span className="cell-muted">{birtaKyn(runner.gender)}</span>
+                      <span className="ta-r cell-mono-md">{runner.total_races}</span>
+                      <button
+                        className="link-button link-button-accent ta-r"
+                        onClick={() => onSelectRunner(runnerKey)}
+                        type="button"
+                      >
+                        Skoða →
+                      </button>
+                    </div>
+                  );
+                })}
+                {!loading && results.length === 0 ? (
+                  <p className="quiet">Enginn hlaupari fannst fyrir þessa leit.</p>
+                ) : null}
+              </div>
             ) : null}
-          </div>
-        ) : null}
+          </>
+        ) : (
+          <>
+            <form className="home-search-form home-search-form-race" onSubmit={onRaceSubmit}>
+              <label className="field">
+                Hlaup
+                <input
+                  type="search"
+                  placeholder="Prófaðu: Reykjavíkurmaraþon, vetrarhlaup..."
+                  value={raceQuery}
+                  onChange={(event) => setRaceQuery(event.target.value)}
+                />
+              </label>
+
+              <button
+                className="btn-primary"
+                type="submit"
+                disabled={!canSearchRaces || raceLoading}
+              >
+                {raceLoading ? "Leita..." : "Leita"}
+              </button>
+            </form>
+
+            {raceError ? <p className="error">{raceError}</p> : null}
+
+            {hasRaceSearched ? (
+              <div className="home-results">
+                <div className="gt-head cols-latest">
+                  <span>Dags.</span>
+                  <span>Hlaup</span>
+                  <span className="ta-r">Sigurtími</span>
+                </div>
+                {raceResults.map((race) => (
+                  <div className="gt-row cols-latest" key={race.id}>
+                    <span className="cell-date">{formatDateDayMonth(race.date)}</span>
+                    <button
+                      className="link-button"
+                      onClick={() => onOpenRace(race.id)}
+                      type="button"
+                    >
+                      {race.name}
+                    </button>
+                    {race.winning_time ? (
+                      <span className="ta-r cell-mono-strong" style={{ fontSize: 15 }}>
+                        {formatDuration(race.winning_time)}
+                      </span>
+                    ) : (
+                      <span className="ta-r cell-dash">—</span>
+                    )}
+                  </div>
+                ))}
+                {!raceLoading && raceResults.length === 0 ? (
+                  <p className="quiet">Engin hlaup fundust fyrir þessa leit.</p>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
       </section>
 
       <div className="home-columns">
@@ -490,46 +588,6 @@ export default function SearchPage({
               ))}
               {!recentEvents.length ? (
                 <p className="quiet">Engin nýleg úrslit fundust.</p>
-              ) : null}
-            </div>
-          ) : null}
-
-          <h2 className="section-h2" style={{ margin: "36px 0 0" }}>
-            Leita að hlaupi
-          </h2>
-          <form className="race-search-form" onSubmit={onRaceSubmit}>
-            <input
-              className="input-on-page"
-              type="search"
-              placeholder="Prófaðu: Reykjavíkurmaraþon, vetrarhlaup..."
-              value={raceQuery}
-              onChange={(event) => setRaceQuery(event.target.value)}
-              aria-label="Leita að hlaupi"
-            />
-            <button className="btn-outline-dark" type="submit" disabled={!canSearchRaces || raceLoading}>
-              {raceLoading ? "Leita..." : "Leita"}
-            </button>
-          </form>
-          {raceError ? <p className="error">{raceError}</p> : null}
-          {hasRaceSearched ? (
-            <div className="latest-list" style={{ marginTop: 14 }}>
-              {raceResults.map((race) => (
-                <div className="gt-row cols-latest" key={race.id}>
-                  <span className="cell-date">{formatDateDayMonth(race.date)}</span>
-                  <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
-                    {race.name}
-                  </button>
-                  {race.winning_time ? (
-                    <span className="ta-r cell-mono-strong" style={{ fontSize: 15 }}>
-                      {formatDuration(race.winning_time)}
-                    </span>
-                  ) : (
-                    <span className="ta-r cell-dash">—</span>
-                  )}
-                </div>
-              ))}
-              {!raceLoading && raceResults.length === 0 ? (
-                <p className="quiet">Engin hlaup fundust fyrir þessa leit.</p>
               ) : null}
             </div>
           ) : null}
