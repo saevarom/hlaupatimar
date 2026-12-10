@@ -612,6 +612,8 @@ class Event(models.Model):
             'cross country',
         ]
         running_keywords = [
+            'bakgar',
+            'backyard',
             'hlaup',
             'run',
             'skokk',
@@ -956,6 +958,8 @@ class Race(models.Model):
             'cross country',
         ]
         running_keywords = [
+            'bakgar',
+            'backyard',
             'hlaup',
             'run',
             'skokk',

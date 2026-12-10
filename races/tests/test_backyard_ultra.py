@@ -1,5 +1,7 @@
 from datetime import date, timedelta
+from importlib import import_module
 
+from django.apps import apps
 from django.test import Client, SimpleTestCase, TestCase
 
 from races.models import BACKYARD_LAP_KM, Event, Race, Result, Runner
@@ -265,3 +267,132 @@ class OrdinaryRaceUnaffectedTests(TestCase):
         self.assertEqual(race_row["winning_time"], "P0DT00H35M00S")
         self.assertIsNone(race_row["winning_laps"])
         self.assertEqual(race_row["distance_km"], 10.0)
+
+
+ORDINARY_PAGE = """<html><body><table class="table table-striped">
+    <thead><tr><th>Rank</th><th>BIB</th><th>Name</th><th>Year</th><th>Club</th><th>Time</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>5</td><td>Hraður Hringur</td><td>1990</td><td></td><td>00:31:00</td></tr>
+      <tr><td>2</td><td>6</td><td>Hægur Hringur</td><td>1991</td><td></td><td>00:40:00</td></tr>
+    </tbody></table></body></html>"""
+
+
+class BackyardNameOnlyTests(TestCase):
+    """A backyard name is a guess; the results table settles the format."""
+
+    def setUp(self):
+        self.service = ScrapingService()
+        self.event = Event.objects.create(
+            name="Bakgarður Náttúruhlaupa 2020",
+            date=date(2020, 9, 19),
+            url="https://timataka.net/bakgardur2020/",
+        )
+        self.race = Race.objects.create(
+            event=self.event,
+            name="Bakgarður Náttúruhlaupa 2020 - Einn hringur",
+            race_type="backyard",
+            date=date(2020, 9, 19),
+            location="Heiðmörk",
+            distance_km=0.0,
+            results_url="https://timataka.net/bakgardur2020/urslit/?race=2&cat=overall",
+        )
+
+    def test_ordinary_results_table_overrules_the_name(self):
+        self.service.scrape_and_save_race_results(ORDINARY_PAGE, self.race.id)
+        self.race.refresh_from_db()
+
+        self.assertEqual(self.race.race_type, "other")
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 2)
+
+    def test_event_reprocessing_does_not_bring_the_name_guess_back(self):
+        self.service.scrape_and_save_race_results(ORDINARY_PAGE, self.race.id)
+        self.race.refresh_from_db()
+        self.service._create_race_from_event_data(
+            {
+                "name": self.race.name,
+                "race_type": "backyard",
+                "date": self.race.date,
+                "location": "Heiðmörk",
+                "distance_km": 0.0,
+                "source_url": self.event.url,
+                "results_url": self.race.results_url,
+            },
+            self.event,
+        )
+        self.race.refresh_from_db()
+
+        self.assertEqual(self.race.race_type, "other")
+
+    def test_empty_results_page_leaves_the_guess_alone(self):
+        empty = ORDINARY_PAGE.split("<tbody>")[0] + "<tbody></tbody></table></body></html>"
+        self.service.scrape_and_save_race_results(empty, self.race.id)
+        self.race.refresh_from_db()
+
+        self.assertEqual(self.race.race_type, "backyard")
+
+
+class BackyardDisciplineTests(TestCase):
+    def test_backyard_table_makes_race_and_event_public(self):
+        event = Event.objects.create(
+            name="Bakgarður 101 - 2026",
+            date=date(2026, 5, 9),
+            url="https://timataka.net/bakgardur101-2026/",
+        )
+        Event.objects.filter(id=event.id).update(discipline="unknown")
+        race = Race.objects.create(
+            event=event,
+            name="Bakgarður 101 - 2026",
+            race_type="other",
+            date=date(2026, 5, 9),
+            location="Reykjavík",
+            distance_km=0.0,
+        )
+        Race.objects.filter(id=race.id).update(discipline="unknown")
+
+        ScrapingService().scrape_and_save_race_results(backyard_page(), race.id)
+
+        self.assertTrue(Race.public.filter(id=race.id).exists())
+        self.assertTrue(Event.public.filter(id=event.id).exists())
+
+    def test_repair_migration_fixes_discipline_and_mistyped_races(self):
+        event = Event.objects.create(
+            name="Viðburður 101", date=date(2025, 5, 10), url="https://timataka.net/v101-2025/"
+        )
+        Event.objects.filter(id=event.id).update(discipline="unknown")
+        hidden = Race.objects.create(
+            event=event, name="Garður 101", race_type="backyard",
+            date=date(2025, 5, 10), location="Reykjavík", distance_km=1.0,
+        )
+        Race.objects.filter(id=hidden.id).update(discipline="unknown")
+
+        mistyped = Race.objects.create(
+            name="Einn hringur", race_type="backyard",
+            date=date(2020, 9, 19), location="Heiðmörk", distance_km=1.0,
+        )
+        Result.objects.create(
+            race=mistyped,
+            runner=Runner.objects.create(name="Einn", birth_year=1990),
+            finish_time=timedelta(minutes=31),
+        )
+        real = Race.objects.create(
+            name="Alvöru", race_type="backyard",
+            date=date(2024, 9, 21), location="Heiðmörk", distance_km=1.0,
+        )
+        Result.objects.create(
+            race=real,
+            runner=Runner.objects.create(name="Tveir", birth_year=1991),
+            finish_time=timedelta(hours=5),
+            laps=5,
+        )
+
+        migration = import_module("races.migrations.0025_backyard_discipline_and_mistyped_races")
+        migration.fix_backyard_races(apps, None)
+
+        hidden.refresh_from_db()
+        event.refresh_from_db()
+        mistyped.refresh_from_db()
+        real.refresh_from_db()
+        self.assertEqual(hidden.discipline, "running")
+        self.assertEqual(event.discipline, "running")
+        self.assertEqual(mistyped.race_type, "other")
+        self.assertEqual(real.race_type, "backyard")

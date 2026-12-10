@@ -88,11 +88,19 @@ class ScrapingService:
             
             result['scraped'] = results_data['results_count']
 
-            if results_data.get('format') == 'backyard' and not race.is_backyard:
-                # The event page gives no hint of the format; the results
-                # table does. Race.save() sets the lap distance.
+            # The results table decides the format; a name is only a guess.
+            # "Bakgarður ... - Einn hringur" is an ordinary one-lap race.
+            results_format = results_data.get('format')
+            if results_format == 'backyard' and not race.is_backyard:
                 logger.info(f"Race '{race.name}' has a laps column, marking it as a backyard ultra")
                 race.race_type = BACKYARD_RACE_TYPE
+                # Race.save() sets the lap distance and the running discipline.
+                race.save()
+                if race.event_id:
+                    self._update_event_discipline_from_races(race.event)
+            elif results_format == 'standard' and race.is_backyard and results_data['results_count'] > 0:
+                logger.info(f"Race '{race.name}' has no laps column, so it is not a backyard ultra")
+                race.race_type = 'other'
                 race.save()
             
             # Check if results already exist (unless skipping this check)
@@ -1561,6 +1569,11 @@ class ScrapingService:
         if existing_race:
             if existing_race.is_backyard:
                 # Set from the results table, which the event page cannot contradict.
+                race_type = existing_race.race_type
+                distance_km = existing_race.distance_km
+            elif race_type == BACKYARD_RACE_TYPE and existing_race.results.exists():
+                # Backyard by name only: this race already has results from a
+                # table without laps, which settled that it is not one.
                 race_type = existing_race.race_type
                 distance_km = existing_race.distance_km
             existing_race.name = name
