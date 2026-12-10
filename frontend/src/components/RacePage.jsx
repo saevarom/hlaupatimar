@@ -447,8 +447,17 @@ export default function RacePage({
 
   const surface = normalizeSurfaceType(race.surface_type);
   const subXBuckets = stats?.sub_x_buckets ?? [];
-  const maxSubXCount = subXBuckets.reduce(
-    (maxValue, bucket) => Math.max(maxValue, bucket.count ?? 0),
+  const hasAverageRace =
+    Boolean(stats?.comparison) &&
+    subXBuckets.some((bucket) => bucket.average_percentage != null);
+  // Bars and average markers share one scale so they can be compared directly.
+  const maxSubXPercentage = subXBuckets.reduce(
+    (maxValue, bucket) =>
+      Math.max(
+        maxValue,
+        bucket.percentage ?? 0,
+        hasAverageRace ? bucket.average_percentage ?? 0 : 0
+      ),
     0
   );
   const genderRows = (stats?.gender_breakdown ?? []).filter((row) => (row.total ?? 0) > 0);
@@ -883,20 +892,54 @@ export default function RacePage({
               <p className="stat-card-sub">
                 {stats.finished} luku · DNF {stats.dnf} · DNS {stats.dns} · DQ {stats.dq}
               </p>
+              {hasAverageRace ? (
+                <p className="dist-legend">
+                  <span className="dist-legend-item">
+                    <span className="dist-legend-swatch" />
+                    Þetta hlaup
+                  </span>
+                  <span className="dist-legend-item">
+                    <span className="dist-legend-marker" />
+                    {stats.comparison.scope === "series"
+                      ? `Meðaltal annarra ára (${stats.comparison.cohort_race_count - 1} hlaup)`
+                      : `Meðalhlaup · ${stats.comparison.cohort_label} (${
+                          stats.comparison.cohort_race_count - 1
+                        } hlaup)`}
+                  </span>
+                </p>
+              ) : null}
               <div className="dist-bars">
                 {subXBuckets.map((bucket) => (
                   <div key={bucket.label}>
                     <div className="dist-bar-meta">
                       <span>{bucket.label}</span>
-                      <strong>
-                        {bucket.count} · {formatPercent(bucket.percentage)}
-                      </strong>
+                      <span className="dist-bar-values">
+                        <strong>
+                          {bucket.count} · {formatPercent(bucket.percentage)}
+                        </strong>
+                        {hasAverageRace && bucket.average_percentage != null ? (
+                          <span className="dist-bar-average">
+                            meðaltal {formatPercent(bucket.average_percentage)}
+                          </span>
+                        ) : null}
+                      </span>
                     </div>
-                    <div className="bar-track">
-                      <div
-                        className="bar-fill"
-                        style={{ width: barWidth(bucket.count, maxSubXCount) }}
-                      />
+                    <div className="bar-row">
+                      <div className="bar-track">
+                        <div
+                          className="bar-fill"
+                          style={{ width: barWidth(bucket.percentage, maxSubXPercentage) }}
+                        />
+                      </div>
+                      {hasAverageRace && bucket.average_percentage != null ? (
+                        <span
+                          className="bar-average-marker"
+                          style={{
+                            left: barWidth(bucket.average_percentage, maxSubXPercentage)
+                          }}
+                          title={`Meðalhlaup: ${formatPercent(bucket.average_percentage)}`}
+                        />
+                      ) : null}
                     </div>
                   </div>
                 ))}

@@ -100,6 +100,63 @@ class SeriesComparisonTests(RaceSeriesTestBase):
         self.assertEqual(comparison["median"]["rank"], 2)
         self.assertEqual(comparison["winner"]["rank"], 2)
 
+    def test_series_scope_adds_average_race_distribution_to_buckets(self):
+        response = self.client.get(
+            f"/api/races/{self.editions[2024].id}/stats",
+            {"compare_to": "series"},
+        )
+        self.assertEqual(response.status_code, 200)
+        buckets = response.json()["sub_x_buckets"]
+        # 10k buckets: <40, 40-45, 45-50, 50-60, 60+.
+        # 2023 finishes at 40,45,50,55,60 -> 0/20/20/40/20 %.
+        # 2025 finishes at 42,47,52,57,62 -> 0/20/20/40/20 %.
+        self.assertEqual(
+            [bucket["average_percentage"] for bucket in buckets],
+            [0.0, 20.0, 20.0, 40.0, 20.0],
+        )
+        # The race itself (41,46,51,56,61) is not part of its own average.
+        self.assertEqual(
+            [bucket["percentage"] for bucket in buckets],
+            [0.0, 20.0, 20.0, 40.0, 20.0],
+        )
+
+    def test_average_race_weights_each_race_equally(self):
+        # A big, fast extra edition must count as one race, not as 20 runners.
+        big_race = Race.objects.create(
+            name="Testhlaupið 2022 - 10 km",
+            race_type="10k",
+            date=date(2022, 6, 1),
+            location="Reykjavík",
+            distance_km=10.0,
+            discipline="running",
+            series=self.series,
+        )
+        for index in range(20):
+            runner = Runner.objects.create(name=f"Hraður {index}", birth_year=1990, gender="M")
+            Result.objects.create(
+                race=big_race,
+                runner=runner,
+                participant_name=runner.name,
+                finish_time=timedelta(minutes=35),
+                status="finished",
+            )
+        response = self.client.get(
+            f"/api/races/{self.editions[2024].id}/stats",
+            {"compare_to": "series"},
+        )
+        buckets = response.json()["sub_x_buckets"]
+        # Mean of 100 %, 0 % and 0 % under 40 minutes across the three peer races.
+        self.assertEqual(buckets[0]["average_percentage"], 33.3)
+        self.assertAlmostEqual(
+            sum(bucket["average_percentage"] for bucket in buckets), 100.0, delta=0.2
+        )
+
+    def test_buckets_have_no_average_without_comparison(self):
+        response = self.client.get(f"/api/races/{self.editions[2024].id}/stats")
+        self.assertEqual(response.status_code, 200)
+        for bucket in response.json()["sub_x_buckets"]:
+            self.assertIsNone(bucket["average_percentage"])
+
     def test_series_scope_without_series_returns_no_comparison(self):
         lone_race = Race.objects.create(
             name="Stakt hlaup 2025 - 10 km",

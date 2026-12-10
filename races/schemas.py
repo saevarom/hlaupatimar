@@ -93,6 +93,8 @@ class RaceTimeBucketSchema(Schema):
     label: str
     count: int
     percentage: float
+    # Share of finishers in this bucket in the average comparison race, when known.
+    average_percentage: Optional[float] = None
 
 
 class RaceGenderStatsSchema(Schema):
