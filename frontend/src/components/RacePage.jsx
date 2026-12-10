@@ -936,7 +936,7 @@ export default function RacePage({
               </h2>
               <p className="stat-card-sub">
                 {isBackyard
-                  ? `${stats.finished} luku a.m.k. einum hring · hringurinn er ${formatKm(
+                  ? `${lapStats?.runners ?? 0} luku a.m.k. einum hring · hringurinn er ${formatKm(
                       lapStats?.lap_km ?? race.distance_km
                     )}`
                   : `${stats.finished} luku · DNF ${stats.dnf} · DNS ${stats.dns} · DQ ${stats.dq}`}
@@ -1192,7 +1192,11 @@ export default function RacePage({
             {results.map((row) => {
               const rowIsFocused = focusedMatches(row);
               const runnerKey = row.runner_stable_id || row.runner_id;
-              const finishTime = birtaTimaEfLokid(row.finish_time, row.status);
+              // Backyard ultra: all but the winner are DNFs with a time worth showing.
+              const finishTime =
+                isBackyard && row.laps
+                  ? formatDuration(row.finish_time)
+                  : birtaTimaEfLokid(row.finish_time, row.status);
               const chipTime = birtaTimaEfLokid(row.chip_time, row.status);
               const timeBehind = birtaTimaEfLokid(row.time_behind, row.status);
               return (
