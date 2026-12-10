@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # Keep in step with the Dockerfile and runtime.txt.
+          # Keep in step with the Dockerfile.
           python-version: "3.11"
           cache: pip
       - name: Install dependencies

@@ -26,7 +26,7 @@ ALLOWED_HOSTS = [
     host.strip()
     for host in config(
         'ALLOWED_HOSTS',
-        default='localhost,127.0.0.1,0.0.0.0,web,.onrender.com'
+        default='localhost,127.0.0.1,0.0.0.0,web'
     ).split(',')
     if host.strip()
 ]
@@ -146,7 +146,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
     regex.strip()
     for regex in config(
         'CORS_ALLOWED_ORIGIN_REGEXES',
-        default=r'^https://.*\.onrender\.com$'
+        default=''
     ).split(',')
     if regex.strip()
 ]
@@ -154,7 +154,7 @@ CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in config(
         'CSRF_TRUSTED_ORIGINS',
-        default='https://*.onrender.com,http://localhost:3000,http://127.0.0.1:3000'
+        default='http://localhost:3000,http://127.0.0.1:3000'
     ).split(',')
     if origin.strip()
 ]
