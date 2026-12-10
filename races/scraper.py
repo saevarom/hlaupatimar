@@ -317,6 +317,13 @@ class TimatakaScraper:
                 'results_url': results_url
             }
             
+            if not race_info['distance_km']:
+                page_distance = self._unambiguous_distance_from_page(soup)
+                if page_distance:
+                    race_info['distance_km'] = page_distance
+                    if race_info['race_type'] == 'other':
+                        race_info['race_type'] = self._determine_race_type_from_distance(page_distance)
+
             # Try to find multiple race categories if they exist on the event page
             # Look for different patterns that might indicate multiple races
             race_categories = self._extract_race_categories_from_event_page(soup, main_race_name, location, source_url)
@@ -334,94 +341,45 @@ class TimatakaScraper:
     def _extract_race_categories_from_event_page(self, soup: BeautifulSoup, main_race_name: str, 
                                                location: str, source_url: str) -> List[Dict]:
         """Extract race categories from an event page (different from results page)"""
-        race_categories = []
-        
         # First check for the alternative format with result links and race IDs
         detailed_races = self._extract_races_from_result_links(soup, main_race_name, location, source_url)
         if detailed_races:
             return detailed_races
         
-        # Fall back to the original pattern matching approach
-        # Pattern 1: Look for distance information in the page content
+        # Without per-race result links the event has a single results page,
+        # so it is a single race. Distances mentioned in the page text (course
+        # descriptions, aid stations, "5 km from town") used to become one
+        # race each, all pointing at the same results URL.
+        return []
+
+    def _unambiguous_distance_from_page(self, soup: BeautifulSoup) -> float:
+        """
+        Return the race distance stated in the page text, or 0.0 when the
+        page mentions no distance or more than one distinct distance.
+        """
         content_text = soup.get_text().lower()
-        
-        # Extract explicit km mentions first, including comma decimals.
-        explicit_distances = []
-        distance_matches = re.findall(r'(?<![\d,.])(\d+(?:[.,]\d+)?)\s?km\b', content_text, re.IGNORECASE)
-        for distance_match in distance_matches:
+
+        distances = set()
+        for distance_match in re.findall(r'(?<![\d,.])(\d+(?:[.,]\d+)?)\s?km\b', content_text):
             try:
                 distance_value = float(distance_match.replace(',', '.'))
             except ValueError:
                 continue
+            if 0 < distance_value <= 200:
+                distances.add(round(distance_value, 3))
 
-            if distance_value <= 0 or distance_value > 200:
-                continue
-
-            rounded_distance = round(distance_value, 3)
-            if rounded_distance not in explicit_distances:
-                explicit_distances.append(rounded_distance)
-
-        # If we found explicit distances, create separate races for each.
-        if explicit_distances:
-            for distance in explicit_distances:
-                race_type = self._determine_race_type_from_distance(distance)
-                distance_label = f"{distance:g} km"
-                
-                # Since event URLs are now normalized to results URLs at save time,
-                # we can use the source_url directly
-                results_url = self.normalize_results_page_url(source_url, ensure_overall=True)
-                
-                race_info = {
-                    'name': f"{main_race_name} - {distance_label}",
-                    'race_type': race_type,
-                    'date': self._extract_race_date_from_page(soup),
-                    'location': location,
-                    'distance_km': distance,
-                    'elevation_gain_m': 0,
-                    'organizer': 'Tímataka',
-                    'currency': 'ISK',
-                    'description': self._extract_race_description(soup),
-                    'source_url': source_url,
-                    'results_url': results_url
-                }
-                race_categories.append(race_info)
-        
-        # Fall back to coarse keyword detection only when no explicit distances are present.
-        if not race_categories:
-            distance_patterns = [
-                (r'\bmaraþon\b|\bmarathon\b', 'marathon', 42.2),
-                (r'\bhálf(?:[- ]?maraþon)?\b|\bhalf(?:[- ]?marathon)?\b', 'half_marathon', 21.1),
-                (r'(?<![\d,.])10\s?km\b', '10k', 10.0),
-                (r'(?<![\d,.])5\s?km\b', '5k', 5.0),
+        if not distances:
+            keyword_distances = [
+                (r'\bhálf(?:[- ]?maraþon)?\b|\bhalf(?:[- ]?marathon)?\b', 21.1),
+                (r'\bmaraþon\b|\bmarathon\b', 42.2),
             ]
-            
-            found_distances = []
-            for pattern, race_type, distance in distance_patterns:
+            for pattern, distance in keyword_distances:
                 if re.search(pattern, content_text):
-                    found_distances.append((race_type, distance))
-            
-            # If we found specific distances, create separate races for each
-            for race_type, distance in found_distances:
-                # Since event URLs are now normalized to results URLs at save time,
-                # we can use the source_url directly
-                results_url = self.normalize_results_page_url(source_url, ensure_overall=True)
-                
-                race_info = {
-                    'name': f"{main_race_name} - {race_type.replace('_', ' ').title()}",
-                    'race_type': race_type,
-                    'date': self._extract_race_date_from_page(soup),
-                    'location': location,
-                    'distance_km': distance,
-                    'elevation_gain_m': 0,
-                    'organizer': 'Tímataka',
-                    'currency': 'ISK',
-                    'description': self._extract_race_description(soup),
-                    'source_url': source_url,
-                    'results_url': results_url
-                }
-                race_categories.append(race_info)
-        
-        return race_categories
+                    distances.add(distance)
+
+        if len(distances) == 1:
+            return distances.pop()
+        return 0.0
     
     def _extract_races_from_result_links(self, soup: BeautifulSoup, main_race_name: str, 
                                        location: str, source_url: str) -> List[Dict]:
