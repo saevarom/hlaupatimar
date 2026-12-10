@@ -19,6 +19,7 @@ const RACE_TYPE_OPTIONS = [
   { value: "marathon", label: "Maraþon" },
   { value: "trail", label: "Utanvegahlaup" },
   { value: "ultra", label: "Ultra" },
+  { value: "backyard", label: "Bakgarðshlaup" },
   { value: "other", label: "Annað" }
 ];
 const SURFACE_OPTIONS = [
@@ -345,9 +346,15 @@ export default function RaceListPage({ initialBrowse, onPersistBrowse, onOpenRac
               <button className="link-button" onClick={() => onOpenRace(race.id)} type="button">
                 {race.name}
               </button>
-              <span className="ta-r cell-mono">
-                {race.distance_km ? `${race.distance_km} km` : "—"}
-              </span>
+              {race.race_type === "backyard" ? (
+                <span className="ta-r cell-mono" title="Hringir sigurvegara í bakgarðshlaupi">
+                  {race.winning_laps ? `${race.winning_laps} hr.` : "—"}
+                </span>
+              ) : (
+                <span className="ta-r cell-mono">
+                  {race.distance_km ? `${race.distance_km} km` : "—"}
+                </span>
+              )}
               <span className="cell-muted">{race.location || "—"}</span>
             </div>
           ))}

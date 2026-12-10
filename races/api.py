@@ -11,11 +11,13 @@ from datetime import date, timedelta
 from django.utils import timezone
 from collections import defaultdict
 
-from .models import Event, Race, RaceCorrectionSuggestion, Result, Runner, RunnerAlias, SourceVisibility
+from .models import (
+    BACKYARD_RACE_TYPE, Event, Race, RaceCorrectionSuggestion, Result, Runner, RunnerAlias, SourceVisibility
+)
 from .schemas import (
     RaceSchema, RaceListFilterSchema,
     RunnerSchema, RunnerSearchSchema, RunnerDetailSchema, RaceResultRowSchema, EventSummarySchema,
-    RaceStatsSchema, RaceTimeStatsSchema, RaceTimeBucketSchema, RaceGenderStatsSchema,
+    RaceStatsSchema, RaceTimeStatsSchema, RaceTimeBucketSchema, RaceGenderStatsSchema, RaceLapStatsSchema,
     RaceAgeBandStatsSchema, RaceClubStatsSchema, RaceComparisonSchema, RaceComparisonMetricSchema,
     PaginatedRaceListSchema, RaceCorrectionSuggestionCreateSchema, RaceCorrectionSuggestionSchema
 )
@@ -153,21 +155,41 @@ class _MedianDuration(Aggregate):
     output_field = DurationField()
 
 
+# A backyard ultra is won by the runner with the most laps, who is also the
+# one with the longest time. Everywhere else the shortest time wins.
+_BACKYARD_RESULT_ORDER = (F("laps").desc(nulls_last=True), "finish_time", "id")
+
+
+def _is_backyard_race(race: Race) -> bool:
+    return (race.race_type or "").strip().lower() == BACKYARD_RACE_TYPE
+
+
 def _with_winning_time(queryset):
-    winner_subquery = (
-        Result.objects.filter(
-            race_id=OuterRef("pk"),
-            status="finished",
-            finish_time__isnull=False,
-        )
-        .order_by("finish_time", "id")
-        .values("finish_time")[:1]
+    finished_results = Result.objects.filter(
+        race_id=OuterRef("pk"),
+        status="finished",
+        finish_time__isnull=False,
     )
+    fastest = finished_results.order_by("finish_time", "id")
+    most_laps = finished_results.order_by(*_BACKYARD_RESULT_ORDER)
+    # The CASE keeps the cheap index-ordered lookup for ordinary races.
     return queryset.select_related("series").annotate(
-        winning_time=Subquery(
-            winner_subquery,
+        winning_time=Case(
+            When(
+                race_type=BACKYARD_RACE_TYPE,
+                then=Subquery(most_laps.values("finish_time")[:1]),
+            ),
+            default=Subquery(fastest.values("finish_time")[:1]),
             output_field=DurationField(),
-        )
+        ),
+        winning_laps=Case(
+            When(
+                race_type=BACKYARD_RACE_TYPE,
+                then=Subquery(most_laps.values("laps")[:1]),
+            ),
+            default=None,
+            output_field=IntegerField(),
+        ),
     )
 
 
@@ -186,7 +208,8 @@ def _get_winning_time_by_race_ids(race_ids: List[int]) -> Dict[int, timedelta]:
             status="finished",
             finish_time__isnull=False,
         )
-        .order_by("race_id", "finish_time", "id")
+        # Laps are empty outside backyard ultras, leaving the fastest first.
+        .order_by("race_id", *_BACKYARD_RESULT_ORDER)
         .values_list("race_id", "finish_time")
     )
     for race_id, finish_time in rows:
@@ -718,6 +741,11 @@ def _build_race_comparison(
     if not finished_seconds:
         return None, []
 
+    if _is_backyard_race(race):
+        # Comparisons rank races by how fast they were run, which says
+        # nothing about a race where the longest time wins.
+        return None, []
+
     if scope == "series":
         return _build_series_comparison(race, gender=gender)
 
@@ -784,6 +812,73 @@ def _average_bucket_percentages(
             previous = value
 
     return [round(share_sum / len(rows) * 100, 1) for share_sum in share_sums]
+
+
+# Upper lap bound of each bucket. 6 laps is just short of a marathon,
+# 12 laps is 50 miles and 24 laps is 100 miles.
+_LAP_BUCKET_UPPER_BOUNDS = [6, 12, 18, 24]
+
+
+def _lap_bucket_labels() -> List[str]:
+    labels = []
+    lower = 1
+    for upper in _LAP_BUCKET_UPPER_BOUNDS:
+        labels.append(f"{lower}–{upper} hringir")
+        lower = upper + 1
+    labels.append(f"{lower}+ hringir")
+    return labels
+
+
+def _lap_buckets(finished_results: List[Result]) -> List[RaceTimeBucketSchema]:
+    """Distribution of a backyard ultra's runners by laps completed."""
+    lap_values = [int(result.laps) for result in finished_results if result.laps is not None]
+    counts = [0 for _ in range(len(_LAP_BUCKET_UPPER_BOUNDS) + 1)]
+    for laps in lap_values:
+        bucket_index = len(_LAP_BUCKET_UPPER_BOUNDS)
+        for idx, upper in enumerate(_LAP_BUCKET_UPPER_BOUNDS):
+            if laps <= upper:
+                bucket_index = idx
+                break
+        counts[bucket_index] += 1
+
+    return [
+        RaceTimeBucketSchema(
+            label=label,
+            count=count,
+            percentage=round(count / len(lap_values) * 100, 1) if lap_values else 0.0,
+        )
+        for label, count in zip(_lap_bucket_labels(), counts)
+    ]
+
+
+def _build_lap_stats(
+    race: Race,
+    finished_results: List[Result],
+) -> Tuple[Optional[RaceLapStatsSchema], Optional[float]]:
+    """
+    Lap figures for a backyard ultra, and the winner's time in seconds.
+
+    The winner is whoever completed the most laps; among equals the source
+    lists the shorter time first.
+    """
+    ranked = sorted(
+        (result for result in finished_results if result.laps is not None),
+        key=lambda result: (-int(result.laps), result.finish_time, result.id),
+    )
+    if not ranked:
+        return None, None
+
+    winner = ranked[0]
+    lap_values = sorted(float(result.laps) for result in ranked)
+    median_laps = _percentile_seconds(lap_values, 0.50)
+    lap_stats = RaceLapStatsSchema(
+        lap_km=float(race.distance_km or 0.0),
+        winner=int(winner.laps),
+        winner_distance_km=winner.distance_km,
+        average=round(sum(lap_values) / len(lap_values), 1),
+        median=round(median_laps, 1) if median_laps is not None else None,
+    )
+    return lap_stats, float(winner.finish_time.total_seconds())
 
 
 @router.get("/scrape/supported-types")
@@ -1243,7 +1338,12 @@ def get_runner_detail(request, runner_id: str):
                 'event_name': result.race.event.name if result.race.event else 'Unknown Event',
                 'race_name': result.race.name,
                 'race_date': result.race.date,
-                'distance_km': result.race.distance_km,
+                # Backyard ultras: the distance this runner covered, not the lap.
+                'distance_km': (
+                    result.distance_km if result.distance_km is not None else result.race.distance_km
+                ),
+                'race_type': result.race.race_type,
+                'laps': result.laps,
                 'discipline': result.race.discipline,
                 'surface_type': result.race.surface_type,
                 'location': result.race.location,
@@ -1310,6 +1410,10 @@ def get_race_stats(
     )
 
     winner_seconds = finished_seconds[0] if finished_seconds else None
+    is_backyard = _is_backyard_race(race)
+    lap_stats = None
+    if is_backyard:
+        lap_stats, winner_seconds = _build_lap_stats(race, finished_results)
     average_seconds = (
         (sum(finished_seconds) / len(finished_seconds))
         if finished_seconds
@@ -1333,30 +1437,33 @@ def get_race_stats(
         scope=comparison_scope,
     )
 
-    thresholds = _sub_x_thresholds_for_race(race)
-    average_percentages = _average_bucket_percentages(peer_race_ids, thresholds, gender=gender)
-    bucket_counts = [0 for _ in range(len(thresholds) + 1)]
-    for seconds in finished_seconds:
-        minutes = seconds / 60.0
-        bucket_index = len(thresholds)
-        for idx, threshold in enumerate(thresholds):
-            if minutes < threshold:
-                bucket_index = idx
-                break
-        bucket_counts[bucket_index] += 1
+    if is_backyard:
+        sub_x_buckets = _lap_buckets(finished_results)
+    else:
+        thresholds = _sub_x_thresholds_for_race(race)
+        average_percentages = _average_bucket_percentages(peer_race_ids, thresholds, gender=gender)
+        bucket_counts = [0 for _ in range(len(thresholds) + 1)]
+        for seconds in finished_seconds:
+            minutes = seconds / 60.0
+            bucket_index = len(thresholds)
+            for idx, threshold in enumerate(thresholds):
+                if minutes < threshold:
+                    bucket_index = idx
+                    break
+            bucket_counts[bucket_index] += 1
 
-    sub_x_buckets = []
-    for idx, count in enumerate(bucket_counts):
-        lower = None if idx == 0 else thresholds[idx - 1]
-        upper = thresholds[idx] if idx < len(thresholds) else None
-        sub_x_buckets.append(
-            RaceTimeBucketSchema(
-                label=_bucket_label(lower, upper),
-                count=count,
-                percentage=round((count / len(finished_seconds) * 100), 1) if finished_seconds else 0.0,
-                average_percentage=average_percentages[idx] if average_percentages else None,
+        sub_x_buckets = []
+        for idx, count in enumerate(bucket_counts):
+            lower = None if idx == 0 else thresholds[idx - 1]
+            upper = thresholds[idx] if idx < len(thresholds) else None
+            sub_x_buckets.append(
+                RaceTimeBucketSchema(
+                    label=_bucket_label(lower, upper),
+                    count=count,
+                    percentage=round((count / len(finished_seconds) * 100), 1) if finished_seconds else 0.0,
+                    average_percentage=average_percentages[idx] if average_percentages else None,
+                )
             )
-        )
 
     gender_stats = {
         "F": {"label": "Konur", "total": 0, "finished": 0, "dnf": 0, "dns": 0, "dq": 0},
@@ -1478,6 +1585,7 @@ def get_race_stats(
         dq=status_counts["dq"],
         finish_rate=round((status_counts["finished"] / total_results) * 100, 1) if total_results else 0.0,
         time_stats=time_stats,
+        lap_stats=lap_stats,
         sub_x_buckets=sub_x_buckets,
         gender_breakdown=gender_breakdown,
         age_breakdown=age_breakdown,
@@ -1508,7 +1616,8 @@ def list_race_results_table(
         race.results
         .select_related('runner')
         .prefetch_related('splits')
-        .order_by(status_priority, 'finish_time', 'id')
+        # Laps are empty outside backyard ultras, leaving the fastest first.
+        .order_by(status_priority, *_BACKYARD_RESULT_ORDER)
     )
 
     if gender and gender.upper() in ['M', 'F']:
@@ -1551,6 +1660,8 @@ def list_race_results_table(
                 finish_time=result.finish_time,
                 chip_time=result.chip_time,
                 time_behind=result.time_behind,
+                laps=result.laps,
+                distance_km=result.distance_km,
                 splits=[
                     {
                         "name": split.split_name,

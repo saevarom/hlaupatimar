@@ -22,6 +22,11 @@ RACE_SURFACE_TYPES = [
     ('unknown', 'Unknown'),
 ]
 
+# A backyard ultra is run as one lap ("yard") per hour until one runner is
+# left. The lap is 100 miles / 24, so 24 laps make 100 miles.
+BACKYARD_RACE_TYPE = 'backyard'
+BACKYARD_LAP_KM = 6.7056
+
 DISCIPLINE_CHOICES = [
     ('running', 'Running'),
     ('biking', 'Biking'),
@@ -656,6 +661,7 @@ class Race(models.Model):
         ('5k', '5K'),
         ('trail', 'Trail Run'),
         ('ultra', 'Ultra Marathon'),
+        ('backyard', 'Backyard Ultra'),
         ('other', 'Other'),
     ]
 
@@ -677,7 +683,11 @@ class Race(models.Model):
     race_type = models.CharField(max_length=20, choices=RACE_TYPES)
     date = models.DateField()
     location = models.CharField(max_length=100)
-    distance_km = models.FloatField(validators=[MinValueValidator(0.1)])
+    distance_km = models.FloatField(
+        validators=[MinValueValidator(0.1)],
+        help_text="Race distance. For a backyard ultra this is the length of one lap; "
+                  "each result carries the distance that runner covered.",
+    )
     discipline = models.CharField(
         max_length=20,
         choices=DISCIPLINE_CHOICES,
@@ -758,6 +768,9 @@ class Race(models.Model):
     def infer_race_type_from_distance(distance_km: float, current_race_type: str = 'other') -> str:
         distance = float(distance_km or 0.0)
         current = (current_race_type or 'other').strip().lower()
+        if current == BACKYARD_RACE_TYPE:
+            # The format, not the lap length, defines a backyard ultra.
+            return current
         if distance > 43.5:
             return 'ultra'
         if 41.0 <= distance <= 43.5:
@@ -913,7 +926,7 @@ class Race(models.Model):
             return matched_discipline
 
         normalized_race_type = (race_type or '').strip().lower()
-        if normalized_race_type in {'marathon', 'half_marathon', '10k', '5k', 'trail', 'ultra'}:
+        if normalized_race_type in {'marathon', 'half_marathon', '10k', '5k', 'trail', 'ultra', 'backyard'}:
             return 'running'
 
         text = _normalize_surface_text(
@@ -967,12 +980,21 @@ class Race(models.Model):
 
         return (current_discipline or 'unknown').strip().lower() or 'unknown'
 
+    @property
+    def is_backyard(self) -> bool:
+        return (self.race_type or '').strip().lower() == BACKYARD_RACE_TYPE
+
     def save(self, *args, **kwargs):
-        inferred_distance = self.infer_distance_from_rules(
-            name=self.name,
-            description=self.description,
-            location=self.location,
-        )
+        if self.is_backyard:
+            # No distance keyword applies: the race distance is the lap.
+            self.distance_km = BACKYARD_LAP_KM
+            inferred_distance = None
+        else:
+            inferred_distance = self.infer_distance_from_rules(
+                name=self.name,
+                description=self.description,
+                location=self.location,
+            )
         if inferred_distance and abs(float(self.distance_km or 0.0) - inferred_distance) > 1e-6:
             self.distance_km = inferred_distance
             self.race_type = self.infer_race_type_from_distance(
@@ -1095,6 +1117,9 @@ class RaceCorrectionSuggestion(models.Model):
             race_updates['discipline'] = self.suggested_discipline
         if self.suggested_race_type:
             race_updates['race_type'] = self.suggested_race_type
+            if self.suggested_race_type == BACKYARD_RACE_TYPE:
+                # The update below bypasses Race.save(), which sets the lap.
+                race_updates['distance_km'] = BACKYARD_LAP_KM
 
         if race_updates:
             race_updates['updated_at'] = now
@@ -1152,7 +1177,17 @@ class Result(models.Model):
     gun_time = models.DurationField(null=True, blank=True, help_text="Time from gun start")
     chip_time = models.DurationField(null=True, blank=True, help_text="Chip/net time")
     time_behind = models.DurationField(null=True, blank=True, help_text="Time behind winner")
-    
+
+    # Backyard ultras: runners are ranked by laps completed, and each covers
+    # a different distance. Empty for every other race format.
+    laps = models.PositiveIntegerField(null=True, blank=True, help_text="Laps completed (backyard ultra)")
+    distance_km = models.FloatField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+        help_text="Distance this runner covered, when it differs per runner (backyard ultra)",
+    )
+
     # Status
     STATUS_CHOICES = [
         ('finished', 'Finished'),

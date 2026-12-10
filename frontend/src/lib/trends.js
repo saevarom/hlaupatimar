@@ -11,6 +11,30 @@ const SURFACE_BY_KEY = Object.fromEntries(
   SURFACE_CATEGORIES.map((surface) => [surface.key, surface])
 );
 
+// A backyard ultra is ranked by laps completed, so its times cannot be read
+// as "faster is better" and it has no single distance.
+export function isBackyardRace(raceType) {
+  return String(raceType || "").trim().toLowerCase() === "backyard";
+}
+
+// "39 hringir" / "1 hringur"
+export function formatLaps(laps) {
+  if (laps === null || laps === undefined || Number.isNaN(Number(laps))) {
+    return "—";
+  }
+  const count = Number(laps);
+  return `${count} ${count % 10 === 1 && count % 100 !== 11 ? "hringur" : "hringir"}`;
+}
+
+// "261,5 km"
+export function formatKm(distanceKm) {
+  const distance = Number(distanceKm);
+  if (!distanceKm || !Number.isFinite(distance)) {
+    return "—";
+  }
+  return `${distance.toLocaleString("is-IS", { maximumFractionDigits: 1 })} km`;
+}
+
 export function categorizeDistance(distanceKm) {
   const distance = Number(distanceKm);
   if (!Number.isFinite(distance)) {
@@ -55,6 +79,11 @@ export function buildTrends(raceHistory) {
       normalizedStatus === "finished" ||
       normalizedStatus === "lokid";
     if (!isFinished) {
+      return;
+    }
+    // The longest time wins a backyard ultra; it has no place in a trend of
+    // finish times or among personal bests.
+    if (isBackyardRace(race.race_type)) {
       return;
     }
 

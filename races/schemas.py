@@ -36,7 +36,11 @@ class RaceHistorySchema(Schema):
     event_name: str
     race_name: str
     race_date: date
+    # Backyard ultras: the distance this runner covered rather than the lap.
     distance_km: float
+    race_type: str = "other"
+    # Laps completed; only set for backyard ultras.
+    laps: Optional[int] = None
     discipline: str = "unknown"
     surface_type: str = "unknown"
     location: str
@@ -76,6 +80,9 @@ class RaceResultRowSchema(Schema):
     finish_time: timedelta
     chip_time: Optional[timedelta] = None
     time_behind: Optional[timedelta] = None
+    # Backyard ultras only: laps completed and the distance they add up to.
+    laps: Optional[int] = None
+    distance_km: Optional[float] = None
     splits: List[SplitDetailSchema] = []
     status: str
 
@@ -88,6 +95,15 @@ class RaceTimeStatsSchema(Schema):
     p50: Optional[timedelta] = None
     p75: Optional[timedelta] = None
     p90: Optional[timedelta] = None
+
+
+class RaceLapStatsSchema(Schema):
+    """Backyard ultra figures; laps decide the ranking, not time."""
+    lap_km: float
+    winner: int
+    winner_distance_km: Optional[float] = None
+    average: Optional[float] = None
+    median: Optional[float] = None
 
 
 class RaceTimeBucketSchema(Schema):
@@ -150,6 +166,8 @@ class RaceStatsSchema(Schema):
     dq: int
     finish_rate: float
     time_stats: RaceTimeStatsSchema
+    # Only set for backyard ultras, whose buckets below are laps, not times.
+    lap_stats: Optional[RaceLapStatsSchema] = None
     sub_x_buckets: List[RaceTimeBucketSchema]
     gender_breakdown: List[RaceGenderStatsSchema]
     age_breakdown: List[RaceAgeBandStatsSchema]
@@ -181,6 +199,8 @@ class RaceSchema(Schema):
     series_id: Optional[int] = None
     series_name: Optional[str] = None
     winning_time: Optional[timedelta] = None
+    # Laps of the winner; only set for backyard ultras.
+    winning_laps: Optional[int] = None
     median_finish_time: Optional[timedelta] = None
     finisher_count: Optional[int] = None
     speed_index: Optional[float] = None

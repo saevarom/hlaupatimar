@@ -13,7 +13,9 @@ from django.utils.dateparse import parse_duration
 from .scraper import TimatakaScraper, TimatakaScrapingError
 from .corsa_scraper import CorsaScraper, CorsaScrapingError
 from .throttle import throttled_get
-from .models import Race, Runner, RunnerAlias, Result, Split, Event
+from .models import (
+    BACKYARD_LAP_KM, BACKYARD_RACE_TYPE, Race, Runner, RunnerAlias, Result, Split, Event
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,13 @@ class ScrapingService:
                 results_data = scraper.scrape_race_results(html_content, race_id, race_date=race.date)
             
             result['scraped'] = results_data['results_count']
+
+            if results_data.get('format') == 'backyard' and not race.is_backyard:
+                # The event page gives no hint of the format; the results
+                # table does. Race.save() sets the lap distance.
+                logger.info(f"Race '{race.name}' has a laps column, marking it as a backyard ultra")
+                race.race_type = BACKYARD_RACE_TYPE
+                race.save()
             
             # Check if results already exist (unless skipping this check)
             if not skip_existing_check:
@@ -381,6 +390,8 @@ class ScrapingService:
                     finish_time=normalized_data['finish_time'],
                     chip_time=normalized_data.get('chip_time'),
                     time_behind=normalized_data.get('time_behind'),
+                    laps=normalized_data.get('laps'),
+                    distance_km=normalized_data.get('distance_km'),
                     status=normalized_data.get('status', 'finished'),
                 )
         
@@ -423,6 +434,11 @@ class ScrapingService:
                 updated = True
             if result.time_behind != normalized_data.get('time_behind'):
                 result.time_behind = normalized_data.get('time_behind')
+                updated = True
+            # Laps grow while a backyard ultra is still being run.
+            if normalized_data.get('laps') is not None and result.laps != normalized_data.get('laps'):
+                result.laps = normalized_data.get('laps')
+                result.distance_km = normalized_data.get('distance_km')
                 updated = True
             if updated:
                 result.save()
@@ -530,11 +546,27 @@ class ScrapingService:
             finish_time = result_data.get('finish_time', '')
             chip_time = result_data.get('chip_time')
             time_behind = result_data.get('time_behind')
+
+            laps = result_data.get('laps')
+            distance_km = None
+            if laps is not None:
+                # Backyard ultra. The source marks everyone but the winner
+                # DNF, which is how the format works, not a failed race:
+                # whoever completed a lap has a result and is ranked by laps.
+                normalized_status = 'finished' if laps > 0 else 'dnf'
+                distance_km = round(laps * BACKYARD_LAP_KM, 1)
+
             if normalized_status != 'finished':
                 # Stored like corsa non-finishers: explicit status, zero duration.
                 finish_time = timedelta(0)
                 chip_time = None
                 time_behind = None
+
+            raw_gender = str(result_data.get('gender') or '').strip().casefold()
+            gender_code = {
+                'm': 'M', 'male': 'M', 'kk': 'M', 'karl': 'M',
+                'f': 'F', 'female': 'F', 'kvk': 'F', 'kona': 'F',
+            }.get(raw_gender, '')
 
             return {
                 'name': result_data.get('name', ''),
@@ -544,9 +576,13 @@ class ScrapingService:
                 'chip_time': chip_time,
                 'time_behind': time_behind,
                 'status': normalized_status,
-                'gender': '',  # Timataka handles gender separately
+                # Usually empty: most Timataka tables carry no gender column
+                # and the caller passes the gender of the page instead.
+                'gender': gender_code,
                 'year': result_data.get('year'),
                 'rank': result_data.get('rank', 0),
+                'laps': laps,
+                'distance_km': distance_km,
             }
     
     @staticmethod
@@ -1523,6 +1559,10 @@ class ScrapingService:
             source_url=source_url,
         )
         if existing_race:
+            if existing_race.is_backyard:
+                # Set from the results table, which the event page cannot contradict.
+                race_type = existing_race.race_type
+                distance_km = existing_race.distance_km
             existing_race.name = name
             existing_race.description = description
             existing_race.race_type = race_type
