@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 from .scraper import TimatakaScraper, TimatakaScrapingError
 from .corsa_scraper import CorsaScraper, CorsaScrapingError
+from .throttle import throttled_get
 from .models import Race, Runner, RunnerAlias, Result, Split, Event
 
 logger = logging.getLogger(__name__)
@@ -778,7 +779,7 @@ class ScrapingService:
         
         # Check if this is a complex event page by looking for race links
         try:
-            response = requests.get(url, timeout=10)
+            response = throttled_get(url, timeout=10)
             if response.status_code == 200:
                 soup = BeautifulSoup(response.content, 'lxml')
                 

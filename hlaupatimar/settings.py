@@ -149,4 +149,8 @@ CSRF_TRUSTED_ORIGINS = [
     ).split(',')
     if origin.strip()
 ]
+# Minimum gap, in seconds, between scraping requests to the same source site.
+# 0 disables the limit.
+SCRAPE_MIN_INTERVAL_SECONDS = config('SCRAPE_MIN_INTERVAL_SECONDS', default=1.0, cast=float)
+
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')

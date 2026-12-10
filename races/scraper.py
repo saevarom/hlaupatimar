@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from dateutil.parser import parse as parse_date
 from django.utils import timezone
 import logging
+from .throttle import throttled_get
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ class TimatakaScraper:
             
             # Fetch from web
             logger.info(f"Fetching HTML from web for URL: {url}")
-            response = requests.get(url, timeout=30)
+            response = throttled_get(url, timeout=30)
             response.raise_for_status()
             html_content = response.text
             

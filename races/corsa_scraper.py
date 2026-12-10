@@ -12,6 +12,8 @@ from django.utils import timezone
 import logging
 import json
 
+from .throttle import scrape_throttle, throttled_get
+
 logger = logging.getLogger(__name__)
 
 # Iceland is on UTC all year, so UTC dates are local race dates.
@@ -143,6 +145,7 @@ class CorsaScraper:
         )
         try:
             page = context.new_page()
+            scrape_throttle.wait(url)
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
 
             # The checkpoint page runs a JS challenge and then reloads the real page.
@@ -193,7 +196,7 @@ class CorsaScraper:
             headers = {
                 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
             }
-            response = requests.get(url, timeout=30, headers=headers)
+            response = throttled_get(url, timeout=30, headers=headers)
             if response.status_code == 429 or CHALLENGE_MARKER in response.text:
                 html_content = self._fetch_html_with_browser(url)
             else:

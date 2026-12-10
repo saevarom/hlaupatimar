@@ -17,6 +17,7 @@ from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
 from races.models import Race, Result
 from races.services import ScrapingService
+from races.throttle import throttled_get
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ class Command(BaseCommand):
                 return event_url
             
             # Fetch the event page to look for race links
-            response = requests.get(clean_event_url, timeout=10)
+            response = throttled_get(clean_event_url, timeout=10)
             response.raise_for_status()
             
             soup = BeautifulSoup(response.content, 'lxml')
@@ -516,7 +517,7 @@ class Command(BaseCommand):
                 headers = {
                     'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
                 }
-                response = requests.get(url, timeout=30, headers=headers)
+                response = throttled_get(url, timeout=30, headers=headers)
                 response.raise_for_status()
                 html_content = response.text
             return html_content
