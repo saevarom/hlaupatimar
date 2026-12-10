@@ -7,6 +7,7 @@ import unicodedata
 import requests
 from bs4 import BeautifulSoup
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_duration
 from .scraper import TimatakaScraper, TimatakaScrapingError
@@ -57,7 +58,10 @@ class ScrapingService:
             'saved': 0,
             'skipped': 0,
             'updated': 0,
-            'errors': 0
+            'errors': 0,
+            # Rows this page accounted for, so a caller can tell which stored
+            # rows the source no longer lists.
+            'result_ids': [],
         }
         
         try:
@@ -106,8 +110,9 @@ class ScrapingService:
                 for result_data in results_data['results']:
                     try:
                         with transaction.atomic():
-                            self._save_result_to_db(result_data, race, gender)
+                            saved_result = self._save_result_to_db(result_data, race, gender)
                         result['saved'] += 1
+                        result['result_ids'].append(saved_result.id)
                     except Exception as e:
                         logger.error(f"Error saving result for '{result_data.get('name', 'Unknown')}' (gender={gender}): {str(e)}")
                         result['errors'] += 1
@@ -123,6 +128,101 @@ class ScrapingService:
             logger.error(f"Unexpected error in results scraping: {str(e)}")
             raise TimatakaScrapingError(f"Service error: {str(e)}")
     
+    # A re-scrape may remove at most this share of a race's rows (and always
+    # up to PRUNE_MIN_ALLOWED). More than that looks like a broken or partial
+    # page, not like corrections, and nothing is removed.
+    PRUNE_MAX_SHARE = 0.2
+    PRUNE_MIN_ALLOWED = 5
+
+    def prune_results_missing_from_source(
+        self, race: Race, seen_result_ids, source_rows: Optional[List[Dict]] = None, dry_run: bool = False
+    ) -> Dict[str, int]:
+        """
+        Remove a race's stored results that a complete re-scrape did not see.
+
+        Sources edit results after a race: a participant is removed, given
+        another bib or renamed. The importer follows such an edit on the row
+        it can match, but a row the source dropped stays behind forever.
+        After a re-scrape, rows that no scraped row accounted for are stale.
+
+        Args:
+            race: The race that was just re-scraped in full.
+            seen_result_ids: Ids of the rows the scraped pages accounted for.
+            source_rows: Scraped rows of the source's complete listing, when
+                the pages behind seen_result_ids may not cover everyone (the
+                Timataka gender pages). A stale row is kept if this listing
+                has a row for it that no seen row accounts for.
+            dry_run: Count without deleting.
+
+        Returns:
+            Dict with 'stale', 'pruned', 'kept' and 'refused' counts.
+        """
+        outcome = {'stale': 0, 'pruned': 0, 'kept': 0, 'refused': 0}
+        seen_ids = set(seen_result_ids or [])
+        if not seen_ids:
+            return outcome
+
+        rows = list(Result.objects.filter(race=race).select_related('runner').order_by('id'))
+        stale = [row for row in rows if row.id not in seen_ids]
+        outcome['stale'] = len(stale)
+        if not stale:
+            return outcome
+
+        if source_rows is not None:
+            def row_key(bib, name):
+                return (str(bib or '').strip(), tuple(self._folded_name_tokens(name)))
+
+            seen_keys = {
+                row_key(row.bib_number, row.runner.name if row.runner else '')
+                for row in rows if row.id in seen_ids
+            }
+            unaccounted = {
+                row_key(source_row.get('bib') or source_row.get('bib_number'), source_row.get('name'))
+                for source_row in source_rows
+            } - seen_keys
+            still_listed = [
+                row for row in stale
+                if row_key(row.bib_number, row.runner.name if row.runner else '') in unaccounted
+            ]
+            outcome['kept'] = len(still_listed)
+            kept_ids = {row.id for row in still_listed}
+            stale = [row for row in stale if row.id not in kept_ids]
+            if not stale:
+                return outcome
+
+        allowed = max(self.PRUNE_MIN_ALLOWED, int(len(rows) * self.PRUNE_MAX_SHARE))
+        if len(stale) > allowed:
+            outcome['refused'] = len(stale)
+            logger.warning(
+                "Not pruning race_id=%s: %s of %s stored results are missing from the source (limit %s)",
+                race.id, len(stale), len(rows), allowed,
+            )
+            return outcome
+
+        for row in stale:
+            logger.info(
+                "Pruning result %s (race_id=%s bib=%s runner=%s): no longer listed by the source",
+                row.id, race.id, row.bib_number, row.runner.name if row.runner else None,
+            )
+            if not dry_run:
+                runner = row.runner
+                row.delete()
+                self._delete_runner_if_orphaned(runner)
+            outcome['pruned'] += 1
+        return outcome
+
+    @staticmethod
+    def _delete_runner_if_orphaned(runner: Optional[Runner]) -> bool:
+        """Delete a runner profile that has no results and no alias references left."""
+        if runner is None or runner.id is None:
+            return False
+        if Result.objects.filter(runner=runner).exists():
+            return False
+        if RunnerAlias.objects.filter(Q(source_runner=runner) | Q(canonical_runner=runner)).exists():
+            return False
+        runner.delete()
+        return True
+
     def update_corsa_race_date_from_html(self, race: Race, html_content: str):
         """
         Replace an estimated corsa race date with what the results page shows.
