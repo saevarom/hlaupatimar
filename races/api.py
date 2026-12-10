@@ -132,6 +132,7 @@ def _get_profile_race_counts(runners: List[Runner]) -> Dict[int, int]:
     for runner_id, race_id in Result.objects.filter(
         runner_id__in=all_profile_runner_ids,
         race__discipline='running',
+        race__is_hidden=False,
     ).exclude(
         race__source__in=SourceVisibility.hidden_sources(),
     ).values_list("runner_id", "race_id").distinct():
@@ -834,12 +835,12 @@ def list_latest_events(request, limit: int = 12):
 
     events = (
         _public_events()
-        .filter(races__discipline='running')
+        .filter(races__discipline='running', races__is_hidden=False)
         .exclude(date=placeholder_date)
         .annotate(
             race_count=Count(
                 "races",
-                filter=Q(races__discipline='running')
+                filter=Q(races__discipline='running', races__is_hidden=False)
                 & ~Q(races__source__in=SourceVisibility.hidden_sources()),
                 distinct=True,
             )
@@ -847,7 +848,7 @@ def list_latest_events(request, limit: int = 12):
         .annotate(
             result_count=Count(
                 "races__results",
-                filter=Q(races__discipline='running')
+                filter=Q(races__discipline='running', races__is_hidden=False)
                 & ~Q(races__source__in=SourceVisibility.hidden_sources()),
                 distinct=True,
             )
@@ -1163,6 +1164,7 @@ def search_runners(
     visible_running_results = Result.objects.filter(
         runner_id=OuterRef("pk"),
         race__discipline='running',
+        race__is_hidden=False,
     ).exclude(race__source__in=SourceVisibility.hidden_sources())
     queryset = Runner.objects.exclude(
         Q(source_aliases__is_active=True)
@@ -1230,7 +1232,7 @@ def get_runner_detail(request, runner_id: str):
     
     race_history_results = list(
         runner.get_race_history()
-        .filter(race__discipline='running')
+        .filter(race__discipline='running', race__is_hidden=False)
         .exclude(race__source__in=SourceVisibility.hidden_sources())
     )
     race_history = []
