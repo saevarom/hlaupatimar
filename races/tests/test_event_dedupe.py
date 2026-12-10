@@ -85,13 +85,13 @@ class EventDiscoveryMatchingTests(TestCase):
 
 
 class DedupeEventsCommandTests(TestCase):
-    def _event_with_race(self, url, results, name="Powerade nr. 3", results_url=RESULTS):
-        event = Event.objects.create(name="3. Powerade", date=date(2026, 12, 10), url=url)
+    def _event_with_race(self, url, results, name="Powerade nr. 3", results_url=RESULTS, first=0, event=None):
+        event = event or Event.objects.create(name="3. Powerade", date=date(2026, 12, 10), url=url)
         race = Race.objects.create(
             event=event, name=name, description="", race_type="10k", date=date(2026, 12, 10),
             location="Reykjavik", distance_km=10.0, organizer="Tímataka", results_url=results_url,
         )
-        for index in range(results):
+        for index in range(first, first + results):
             runner, _ = Runner.objects.get_or_create(name=f"Runner {index}", birth_year=1980 + index)
             Result.objects.create(
                 race=race, runner=runner, bib_number=str(index + 1),
@@ -134,7 +134,7 @@ class DedupeEventsCommandTests(TestCase):
     def test_duplicate_with_a_race_the_kept_event_lacks_is_left_alone(self):
         kept = self._event_with_race(BASE, results=3)
         different = self._event_with_race(
-            f"{BASE}/urslit/", results=1, results_url=f"{BASE}/urslit/?race=2&cat=overall"
+            f"{BASE}/urslit/", results=1, results_url=f"{BASE}/urslit/?race=2&cat=overall", first=50
         )
 
         out = StringIO()
@@ -144,3 +144,60 @@ class DedupeEventsCommandTests(TestCase):
         self.assertTrue(Event.objects.filter(id=different.id).exists())
         self.assertIn("skipping event", out.getvalue())
         self.assertIn("skipped 1", out.getvalue())
+
+    def test_host_spelling_in_race_urls_does_not_block_removal(self):
+        kept = self._event_with_race(f"https://www.timataka.net/fossavatn2016/urslit/", results=2,
+                                     results_url="https://www.timataka.net/fossavatn2016/urslit/?race=1&cat=overall")
+        copy = self._event_with_race("https://timataka.net/fossavatn2016/urslit/", results=2, first=20,
+                                     results_url="https://timataka.net/fossavatn2016/urslit/?race=1&cat=overall")
+
+        call_command("dedupe_events", stdout=StringIO())
+
+        self.assertEqual(Event.objects.filter(id__in=[kept.id, copy.id]).count(), 1)
+
+    def test_single_race_leftover_contained_in_complete_event_is_removed(self):
+        leftover = self._event_with_race(f"{BASE}/urslit/", results=3, results_url=f"{BASE}/urslit/")
+        complete = self._event_with_race(BASE, results=3, results_url=f"{BASE}/urslit/?race=2&cat=overall")
+        self._event_with_race(BASE, results=4, first=10, event=complete,
+                              results_url=f"{BASE}/urslit/?race=1&cat=overall")
+
+        call_command("dedupe_events", stdout=StringIO())
+
+        self.assertFalse(Event.objects.filter(id=leftover.id).exists())
+        self.assertEqual(Result.objects.filter(race__event=complete).count(), 7)
+
+    def test_leftover_with_results_the_kept_event_lacks_is_left_alone(self):
+        complete = self._event_with_race(BASE, results=5, results_url=f"{BASE}/urslit/?race=2&cat=overall")
+        leftover = self._event_with_race(f"{BASE}/urslit/", results=3, first=3, results_url=f"{BASE}/urslit/")
+
+        out = StringIO()
+        call_command("dedupe_events", stdout=out)
+
+        self.assertTrue(Event.objects.filter(id=leftover.id).exists())
+        self.assertTrue(Event.objects.filter(id=complete.id).exists())
+        self.assertIn("1 of 3 results that are not on the kept event", out.getvalue())
+
+    def test_empty_race_missing_from_kept_event_is_left_alone(self):
+        kept = self._event_with_race(f"{BASE}/urslit/", results=3, results_url=f"{BASE}/urslit/")
+        structure = self._event_with_race(BASE, results=0, results_url=f"{BASE}/urslit/?race=2&cat=overall")
+
+        call_command("dedupe_events", stdout=StringIO())
+
+        self.assertTrue(Event.objects.filter(id=kept.id).exists())
+        self.assertTrue(Event.objects.filter(id=structure.id).exists())
+
+    def test_duplicate_with_correction_suggestions_is_left_alone(self):
+        from races.models import RaceCorrectionSuggestion
+
+        kept = self._event_with_race(BASE, results=3)
+        duplicate = self._event_with_race(f"{BASE}/urslit/", results=2)
+        race = Race.objects.get(event=duplicate)
+        RaceCorrectionSuggestion.objects.create(
+            race=race, current_distance_km=race.distance_km, suggested_distance_km=5.0,
+        )
+
+        out = StringIO()
+        call_command("dedupe_events", stdout=out)
+
+        self.assertTrue(Event.objects.filter(id=duplicate.id).exists())
+        self.assertIn("correction suggestions", out.getvalue())
