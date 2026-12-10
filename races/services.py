@@ -982,11 +982,10 @@ class ScrapingService:
                 try:
                     logger.info(f"Processing event: {event.name} ({event.url})")
                     
-                    # Update event status to indicate processing has started
-                    event.status = 'processing'
-                    event.last_processed = timezone.now()
-                    event.save()
-                    
+                    # The event stays 'discovered' until it finishes. Marking it
+                    # in-progress here left it stuck whenever the run was
+                    # killed mid-event (e.g. the cron timeout), because only
+                    # 'discovered' events are picked up again.
                     races_created_count = 0
                     races_updated_count = 0
                     
@@ -1024,8 +1023,10 @@ class ScrapingService:
                     
                     # Update event status to processed
                     event.status = 'processed'
+                    event.processing_error = ''
+                    event.last_processed = timezone.now()
                     event.save()
-                    
+
                     result['processed'] += 1
                     result['races_created'] += races_created_count
                     result['races_updated'] += races_updated_count
@@ -1038,6 +1039,7 @@ class ScrapingService:
                     # Mark event as error and continue with next event
                     event.status = 'error'
                     event.processing_error = str(e)
+                    event.last_processed = timezone.now()
                     event.save()
                     result['errors'] += 1
                     logger.error(f"Error processing event '{event.name}': {str(e)}")
