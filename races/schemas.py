@@ -100,6 +100,8 @@ class RaceTimeStatsSchema(Schema):
 class RaceLapStatsSchema(Schema):
     """Backyard ultra figures; laps decide the ranking, not time."""
     lap_km: float
+    # Runners who completed at least one lap; all but the winner are DNFs.
+    runners: int = 0
     winner: int
     winner_distance_km: Optional[float] = None
     average: Optional[float] = None

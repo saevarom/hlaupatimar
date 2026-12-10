@@ -557,14 +557,17 @@ class ScrapingService:
 
             laps = result_data.get('laps')
             distance_km = None
-            if laps is not None:
-                # Backyard ultra. The source marks everyone but the winner
-                # DNF, which is how the format works, not a failed race:
-                # whoever completed a lap has a result and is ranked by laps.
-                normalized_status = 'finished' if laps > 0 else 'dnf'
+            is_backyard_row = laps is not None
+            if is_backyard_row:
+                # Backyard ultra. By tradition only the last runner standing
+                # finishes; everyone else is a DNF, as the source's Place
+                # column says. A DNF here still has laps and a time, and is
+                # ranked by them.
+                normalized_status = 'finished' if result_data.get('rank') else 'dnf'
                 distance_km = round(laps * BACKYARD_LAP_KM, 1)
+                finish_time = finish_time or timedelta(0)
 
-            if normalized_status != 'finished':
+            if normalized_status != 'finished' and not is_backyard_row:
                 # Stored like corsa non-finishers: explicit status, zero duration.
                 finish_time = timedelta(0)
                 chip_time = None

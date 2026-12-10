@@ -500,7 +500,11 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
                 race.race_date,
                 race.race_name
               );
-              const finishTime = birtaTimaEfLokid(race.finish_time, race.status);
+              // Backyard ultra: all but the winner are DNFs with a time worth showing.
+              const finishTime =
+                isBackyardRace(race.race_type) && race.laps
+                  ? formatDuration(race.finish_time)
+                  : birtaTimaEfLokid(race.finish_time, race.status);
               const chipTime = birtaTimaEfLokid(race.chip_time, race.status);
               return (
                 <div

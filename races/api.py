@@ -171,7 +171,12 @@ def _with_winning_time(queryset):
         finish_time__isnull=False,
     )
     fastest = finished_results.order_by("finish_time", "id")
-    most_laps = finished_results.order_by(*_BACKYARD_RESULT_ORDER)
+    # Not limited to finishers: in a backyard ultra everyone but the winner
+    # is a DNF, and a race can end with no winner at all.
+    most_laps = Result.objects.filter(
+        race_id=OuterRef("pk"),
+        laps__gt=0,
+    ).order_by(*_BACKYARD_RESULT_ORDER)
     # The CASE keeps the cheap index-ordered lookup for ordinary races.
     return queryset.select_related("series").annotate(
         winning_time=Case(
@@ -204,8 +209,8 @@ def _get_winning_time_by_race_ids(race_ids: List[int]) -> Dict[int, timedelta]:
     winner_map: Dict[int, timedelta] = {}
     rows = (
         Result.objects.filter(
+            Q(status="finished") | Q(laps__gt=0),
             race_id__in=race_id_set,
-            status="finished",
             finish_time__isnull=False,
         )
         # Laps are empty outside backyard ultras, leaving the fastest first.
@@ -829,9 +834,9 @@ def _lap_bucket_labels() -> List[str]:
     return labels
 
 
-def _lap_buckets(finished_results: List[Result]) -> List[RaceTimeBucketSchema]:
+def _lap_buckets(lapped_results: List[Result]) -> List[RaceTimeBucketSchema]:
     """Distribution of a backyard ultra's runners by laps completed."""
-    lap_values = [int(result.laps) for result in finished_results if result.laps is not None]
+    lap_values = [int(result.laps) for result in lapped_results]
     counts = [0 for _ in range(len(_LAP_BUCKET_UPPER_BOUNDS) + 1)]
     for laps in lap_values:
         bucket_index = len(_LAP_BUCKET_UPPER_BOUNDS)
@@ -853,16 +858,17 @@ def _lap_buckets(finished_results: List[Result]) -> List[RaceTimeBucketSchema]:
 
 def _build_lap_stats(
     race: Race,
-    finished_results: List[Result],
+    lapped_results: List[Result],
 ) -> Tuple[Optional[RaceLapStatsSchema], Optional[float]]:
     """
-    Lap figures for a backyard ultra, and the winner's time in seconds.
+    Lap figures for a backyard ultra, and the leader's time in seconds.
 
-    The winner is whoever completed the most laps; among equals the source
-    lists the shorter time first.
+    Takes everyone who completed a lap, whatever their status: all but the
+    winner are DNFs. The leader is whoever completed the most laps; among
+    equals the source lists the shorter time first.
     """
     ranked = sorted(
-        (result for result in finished_results if result.laps is not None),
+        lapped_results,
         key=lambda result: (-int(result.laps), result.finish_time, result.id),
     )
     if not ranked:
@@ -873,6 +879,7 @@ def _build_lap_stats(
     median_laps = _percentile_seconds(lap_values, 0.50)
     lap_stats = RaceLapStatsSchema(
         lap_km=float(race.distance_km or 0.0),
+        runners=len(ranked),
         winner=int(winner.laps),
         winner_distance_km=winner.distance_km,
         average=round(sum(lap_values) / len(lap_values), 1),
@@ -1412,8 +1419,9 @@ def get_race_stats(
     winner_seconds = finished_seconds[0] if finished_seconds else None
     is_backyard = _is_backyard_race(race)
     lap_stats = None
+    lapped_results = [result for result in results if result.laps] if is_backyard else []
     if is_backyard:
-        lap_stats, winner_seconds = _build_lap_stats(race, finished_results)
+        lap_stats, winner_seconds = _build_lap_stats(race, lapped_results)
     average_seconds = (
         (sum(finished_seconds) / len(finished_seconds))
         if finished_seconds
@@ -1438,7 +1446,7 @@ def get_race_stats(
     )
 
     if is_backyard:
-        sub_x_buckets = _lap_buckets(finished_results)
+        sub_x_buckets = _lap_buckets(lapped_results)
     else:
         thresholds = _sub_x_thresholds_for_race(race)
         average_percentages = _average_bucket_percentages(peer_race_ids, thresholds, gender=gender)
@@ -1639,9 +1647,11 @@ def list_race_results_table(
 
     # Finishers sort first, so a row's index is its finishing place. Rows
     # with any other status (DNF/DNS/DQ) follow them and get no place.
+    # A backyard ultra is the exception: all but the winner are DNFs, and
+    # they are still ranked by the laps they completed.
     rows = []
     for index, result in enumerate(page_results, start=offset + 1):
-        position = index if result.status == 'finished' else None
+        position = index if result.status == 'finished' or result.laps else None
         runner = result.runner
         canonical_runner = alias_map.get(runner.id) if runner else None
         display_runner = canonical_runner or runner

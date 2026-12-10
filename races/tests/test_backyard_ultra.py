@@ -133,9 +133,15 @@ class BackyardImportTests(TestCase):
         self.assertEqual(winner.runner.gender, "F")
         self.assertEqual(winner.runner.birth_year, 1987)
 
-    def test_everyone_with_a_lap_is_a_finisher(self):
-        self.assertEqual(self.result_for("Bjarni Annar").status, "finished")
-        self.assertEqual(self.result_for("Finnur Stuttur").status, "finished")
+    def test_only_the_last_runner_standing_finishes(self):
+        self.assertEqual(self.result_for("Anna Sigurvegari").status, "finished")
+
+        # Everyone else is a DNF by tradition, but keeps laps and time.
+        runner_up = self.result_for("Bjarni Annar")
+        self.assertEqual(runner_up.status, "dnf")
+        self.assertEqual(runner_up.laps, 38)
+        self.assertEqual(runner_up.finish_time, timedelta(hours=37, minutes=56, seconds=25))
+        self.assertEqual(self.result_for("Finnur Stuttur").status, "dnf")
 
         no_lap = self.result_for("Gunnar Enginn")
         self.assertEqual(no_lap.status, "dnf")
@@ -187,6 +193,11 @@ class BackyardImportTests(TestCase):
             ],
         )
         self.assertEqual([row["position"] for row in rows], [1, 2, 3, 4, 5, None])
+        self.assertEqual(
+            [row["status"] for row in rows],
+            ["finished", "dnf", "dnf", "dnf", "dnf", "dnf"],
+        )
+        self.assertEqual(rows[1]["finish_time"], "P1DT13H56M25S")
         self.assertEqual(rows[0]["laps"], 39)
         self.assertAlmostEqual(rows[0]["distance_km"], 261.5)
 
@@ -202,8 +213,9 @@ class BackyardImportTests(TestCase):
     def test_stats_are_built_on_laps(self):
         stats = self.client.get(f"/api/races/{self.race.id}/stats").json()
 
-        self.assertEqual(stats["finished"], 5)
-        self.assertEqual(stats["dnf"], 1)
+        self.assertEqual(stats["finished"], 1)
+        self.assertEqual(stats["dnf"], 5)
+        self.assertEqual(stats["lap_stats"]["runners"], 5)
         self.assertEqual(stats["time_stats"]["winner"], "P1DT14H53M55S")
         self.assertIsNone(stats["comparison"])
 
@@ -396,3 +408,60 @@ class BackyardDisciplineTests(TestCase):
         self.assertEqual(event.discipline, "running")
         self.assertEqual(mistyped.race_type, "other")
         self.assertEqual(real.race_type, "backyard")
+
+
+class BackyardDnfConventionTests(TestCase):
+    def test_race_without_a_winner_still_ranks_and_reports_the_leader(self):
+        race = Race.objects.create(
+            name="Bakgarður án sigurvegara", race_type="other",
+            date=date(2025, 9, 20), location="Heiðmörk", distance_km=0.0, discipline="running",
+        )
+        # The last two both failed the same lap: nobody has a place.
+        rows = [
+            ("DNF", "1", "Fyrri Jafn", "", "M", "1990", "30", "125", "29:50:00"),
+            ("DNF", "2", "Seinni Jafn", "", "F", "1991", "30", "125", "29:55:00"),
+            ("DNF", "3", "Þriðji", "", "M", "1992", "10", "42", "09:55:00"),
+        ]
+        ScrapingService().scrape_and_save_race_results(backyard_page(rows), race.id)
+
+        self.assertFalse(Result.objects.filter(race=race, status="finished").exists())
+
+        client = Client()
+        table = client.get(f"/api/races/{race.id}/results-table").json()
+        self.assertEqual([row["position"] for row in table], [1, 2, 3])
+        self.assertEqual(table[0]["runner_name"], "Fyrri Jafn")
+
+        race_row = next(
+            row for row in client.get("/api/races/search", {"q": "sigurvegara"}).json()
+            if row["id"] == race.id
+        )
+        self.assertEqual(race_row["winning_laps"], 30)
+        self.assertEqual(race_row["winning_time"], "P1DT05H50M00S")
+
+    def test_migration_leaves_one_finisher_per_race(self):
+        def make_race(name, laps_by_runner):
+            race = Race.objects.create(
+                name=name, race_type="backyard",
+                date=date(2024, 9, 21), location="Heiðmörk", distance_km=1.0,
+            )
+            for runner_name, laps in laps_by_runner.items():
+                Result.objects.create(
+                    race=race,
+                    runner=Runner.objects.create(name=runner_name, birth_year=1990),
+                    finish_time=timedelta(hours=laps),
+                    laps=laps,
+                    status="finished" if laps else "dnf",
+                )
+            return race
+
+        won = make_race("Með sigurvegara", {"A": 20, "B": 19, "C": 3, "D": 0})
+        tied = make_race("Jafnt", {"E": 12, "F": 12, "G": 4})
+
+        migration = import_module("races.migrations.0026_backyard_dnf_convention")
+        migration.apply_backyard_dnf_convention(apps, None)
+
+        def statuses(race):
+            return dict(race.results.values_list("runner__name", "status"))
+
+        self.assertEqual(statuses(won), {"A": "finished", "B": "dnf", "C": "dnf", "D": "dnf"})
+        self.assertEqual(statuses(tied), {"E": "dnf", "F": "dnf", "G": "dnf"})
