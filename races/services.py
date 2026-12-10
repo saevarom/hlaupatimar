@@ -137,6 +137,15 @@ class ScrapingService:
                 normalized_data.get('year'),
                 incoming_gender
             )
+            # Names are not unique: a second finisher with the same name but a
+            # different bib is a different person and needs their own profile.
+            runner = self._resolve_distinct_runner_for_bib(
+                race,
+                runner,
+                normalized_data.get('bib_number', ''),
+                normalized_data.get('year'),
+                incoming_gender,
+            )
 
         # Corsa includes explicit participant gender; reconcile stale runner gender on conflict.
         if (
@@ -162,18 +171,26 @@ class ScrapingService:
         if existing_by_bib is not None:
             result, result_created = existing_by_bib, False
         else:
-            result, result_created = Result.objects.get_or_create(
-                race=race,
-                runner=runner,
-                defaults={
-                    'bib_number': normalized_data.get('bib_number', ''),
-                    'club': normalized_data.get('club', ''),
-                    'finish_time': normalized_data['finish_time'],
-                    'chip_time': normalized_data.get('chip_time'),
-                    'time_behind': normalized_data.get('time_behind'),
-                    'status': normalized_data.get('status', 'finished')
-                }
-            )
+            # Reuse this runner's row only when the bibs agree or one side has
+            # none; a row holding a different bib belongs to someone else and
+            # must not be overwritten.
+            incoming_bib = normalized_data.get('bib_number', '')
+            existing_rows = Result.objects.filter(race=race, runner=runner)
+            if incoming_bib:
+                existing_rows = existing_rows.filter(bib_number__in=['', incoming_bib])
+            result = existing_rows.order_by('id').first()
+            result_created = result is None
+            if result_created:
+                result = Result.objects.create(
+                    race=race,
+                    runner=runner,
+                    bib_number=incoming_bib,
+                    club=normalized_data.get('club', ''),
+                    finish_time=normalized_data['finish_time'],
+                    chip_time=normalized_data.get('chip_time'),
+                    time_behind=normalized_data.get('time_behind'),
+                    status=normalized_data.get('status', 'finished'),
+                )
         
         # If result already existed, optionally update fields
         if not result_created:
@@ -320,6 +337,57 @@ class ScrapingService:
             if candidate.runner and self._names_equivalent(candidate.runner.name, name):
                 return candidate
         return None
+
+    def _resolve_distinct_runner_for_bib(
+        self,
+        race: Race,
+        runner: Runner,
+        bib_number: str,
+        birth_year: Optional[int],
+        gender: str = '',
+    ) -> Runner:
+        """
+        Return a runner profile that is free to hold this bib in this race.
+
+        Runner matching falls back to the name, so two different finishers
+        with the same name resolve to the same profile. If that profile
+        already holds a different bib in this race, pick another same-name
+        profile that is not in the race yet, or create one.
+        """
+        if not bib_number:
+            return runner
+
+        holds_other_bib = (
+            Result.objects.filter(race=race, runner=runner)
+            .exclude(bib_number__in=['', bib_number])
+            .exists()
+        )
+        if not holds_other_bib:
+            return runner
+
+        if birth_year:
+            # (name, birth_year) is unique, so there is no second profile to
+            # use. The caller still stores a separate result row for this bib.
+            return runner
+
+        for candidate in Runner.objects.filter(name=runner.name).exclude(id=runner.id).order_by('id'):
+            candidate = candidate.get_canonical_runner()
+            if candidate.id == runner.id:
+                continue
+            if not Result.objects.filter(race=race, runner=candidate).exists():
+                return candidate
+
+        new_runner = Runner.objects.create(
+            name=runner.name,
+            birth_year=None,
+            nationality='ISL',
+            gender=gender,
+        )
+        logger.info(
+            "Created separate runner for same-name participant: %s (race_id=%s bib=%s)",
+            new_runner, race.id, bib_number,
+        )
+        return new_runner
 
     def _get_or_create_runner(self, name: str, birth_year: Optional[int], gender: str = '') -> Runner:
         """Get or create a runner by name and birth year"""
