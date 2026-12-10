@@ -88,3 +88,68 @@ class TimatakaProcessResultsCommandTests(TestCase):
 
         self.assertIn(recent.id, list(races.values_list("id", flat=True)))
         self.assertNotIn(old.id, list(races.values_list("id", flat=True)))
+
+    def test_upcoming_races_are_not_queued(self):
+        today = timezone.localdate()
+        past = self._create_race(name="Past", race_date=today - timedelta(days=30))
+        today_race = self._create_race(name="Today", race_date=today)
+        upcoming = self._create_race(name="Upcoming", race_date=today + timedelta(days=14))
+        far_upcoming = self._create_race(name="Far Upcoming", race_date=today + timedelta(days=400))
+
+        race_ids = list(self.command._get_races_to_process({}).values_list("id", flat=True))
+
+        self.assertEqual(race_ids, [today_race.id, past.id])
+        self.assertNotIn(upcoming.id, race_ids)
+        self.assertNotIn(far_upcoming.id, race_ids)
+
+    def test_upcoming_races_do_not_use_up_the_limit(self):
+        today = timezone.localdate()
+        for index in range(5):
+            self._create_race(name=f"Upcoming {index}", race_date=today + timedelta(days=index + 1))
+        newer = self._create_race(name="Newer", race_date=today - timedelta(days=2))
+        older = self._create_race(name="Older", race_date=today - timedelta(days=20))
+
+        race_ids = list(
+            self.command._get_races_to_process({"limit": 2}).values_list("id", flat=True)
+        )
+
+        self.assertEqual(race_ids, [newer.id, older.id])
+
+    def test_unknown_date_races_are_kept_but_sorted_last(self):
+        today = timezone.localdate()
+        unknown = self._create_race(name="Unknown Date", race_date=date(2099, 12, 31))
+        past = self._create_race(name="Past", race_date=today - timedelta(days=30))
+
+        race_ids = list(self.command._get_races_to_process({}).values_list("id", flat=True))
+
+        self.assertEqual(race_ids, [past.id, unknown.id])
+
+    def test_unknown_date_race_with_results_is_not_refetched_every_run(self):
+        unknown = self._create_race(name="Unknown With Results", race_date=date(2099, 12, 31))
+        runner = Runner.objects.create(name="Placeholder Runner", birth_year=1990, nationality="ISL")
+        Result.objects.create(
+            race=unknown, runner=runner, finish_time=timedelta(minutes=45), status="finished"
+        )
+
+        race_ids = list(self.command._get_races_to_process({}).values_list("id", flat=True))
+
+        self.assertNotIn(unknown.id, race_ids)
+
+    def test_corsa_race_with_estimated_future_date_is_still_queued(self):
+        today = timezone.localdate()
+        corsa = self._create_race(name="Corsa Estimated", race_date=today + timedelta(days=60))
+        Race.objects.filter(id=corsa.id).update(source="corsa.is")
+
+        race_ids = list(self.command._get_races_to_process({}).values_list("id", flat=True))
+
+        self.assertIn(corsa.id, race_ids)
+
+    def test_explicit_race_ids_bypass_the_upcoming_filter(self):
+        today = timezone.localdate()
+        upcoming = self._create_race(name="Upcoming Explicit", race_date=today + timedelta(days=14))
+
+        race_ids = list(
+            self.command._get_races_to_process({"race_ids": [upcoming.id]}).values_list("id", flat=True)
+        )
+
+        self.assertEqual(race_ids, [upcoming.id])

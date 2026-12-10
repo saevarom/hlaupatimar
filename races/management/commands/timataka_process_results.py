@@ -7,18 +7,25 @@ storing them as Result records with runner information, times, and splits.
 """
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 import requests
 from bs4 import BeautifulSoup
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
 from races.models import Race, Result
 from races.services import ScrapingService
 
 logger = logging.getLogger(__name__)
+
+# Date given to events and races whose real date could not be parsed.
+UNKNOWN_DATE_PLACEHOLDER = date(2099, 12, 31)
+
+# corsa.is result pages carry no dates, so corsa race dates are estimates and
+# a "future" date does not mean the race has not been run yet.
+SOURCES_WITH_ESTIMATED_DATES = ("corsa.is",)
 
 
 class Command(BaseCommand):
@@ -117,8 +124,18 @@ class Command(BaseCommand):
             else:
                 recent_cutoff = self._recent_refresh_cutoff()
                 races = Race.objects.filter(
-                    Q(results__isnull=True) | Q(date__gte=recent_cutoff)
+                    Q(results__isnull=True)
+                    | (Q(date__gte=recent_cutoff) & ~Q(date=UNKNOWN_DATE_PLACEHOLDER))
                 ).distinct()
+
+            # A race with a known date in the future cannot have results yet.
+            # Fetching those pages on every run crowded real work out of the
+            # --limit window.
+            races = races.exclude(
+                Q(date__gt=timezone.localdate())
+                & ~Q(date=UNKNOWN_DATE_PLACEHOLDER)
+                & ~Q(source__in=SOURCES_WITH_ESTIMATED_DATES)
+            )
         
         # Filter out races with server errors unless explicitly included
         if not self.include_server_errors and not options.get('race_ids'):
@@ -138,7 +155,15 @@ class Command(BaseCommand):
         if not options.get('race_ids'):
             # Favor recent races so the recurring job does not get stuck on a
             # large historical backlog of older failures.
-            races = races.order_by('-date', '-id')
+            # Races with an unknown date sort last instead of first: the
+            # placeholder is far in the future but says nothing about recency.
+            races = races.annotate(
+                unknown_date_last=Case(
+                    When(date=UNKNOWN_DATE_PLACEHOLDER, then=Value(1)),
+                    default=Value(0),
+                    output_field=IntegerField(),
+                )
+            ).order_by('unknown_date_last', '-date', '-id')
         
         # Apply limit if specified
         if options.get('limit'):
