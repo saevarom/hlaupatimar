@@ -95,10 +95,14 @@ class ScrapingService:
                         Result.objects.filter(race=race).delete()
                         logger.info(f"Deleted {existing_results} existing results for race '{race.name}'")
                 
-                # Save each result
+                # Save each result in its own savepoint. Without one, a
+                # database error on a single row poisons the outer
+                # transaction: every later save fails and the whole race
+                # rolls back, while earlier rows were still counted as saved.
                 for result_data in results_data['results']:
                     try:
-                        self._save_result_to_db(result_data, race, gender)
+                        with transaction.atomic():
+                            self._save_result_to_db(result_data, race, gender)
                         result['saved'] += 1
                     except Exception as e:
                         logger.error(f"Error saving result for '{result_data.get('name', 'Unknown')}' (gender={gender}): {str(e)}")
@@ -816,7 +820,9 @@ class ScrapingService:
                         # Create/update race records for each race category in this event
                         for race_info in event_info['races']:
                             try:
-                                self._create_or_update_corsa_race(event, race_info, overwrite)
+                                # Savepoint: one bad race must not abort the event.
+                                with transaction.atomic():
+                                    self._create_or_update_corsa_race(event, race_info, overwrite)
                             except Exception as e:
                                 logger.error(f"Error creating race '{race_info['name']}' for event '{event.name}': {str(e)}")
                                 result['errors'] += 1
@@ -1010,7 +1016,9 @@ class ScrapingService:
                         with transaction.atomic():
                             for race_data in races_data:
                                 try:
-                                    race, created = self._create_race_from_event_data(race_data, event)
+                                    # Savepoint: one bad race must not abort the event.
+                                    with transaction.atomic():
+                                        race, created = self._create_race_from_event_data(race_data, event)
                                     if created:
                                         races_created_count += 1
                                         logger.debug(f"Created race: {race.name}")
