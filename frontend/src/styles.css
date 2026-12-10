@@ -959,6 +959,10 @@ button:disabled {
   margin-top: 24px;
 }
 
+.stats-columns-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .stats-columns + .stats-columns,
 .stats-columns ~ .percentile-card {
   margin-top: 20px;

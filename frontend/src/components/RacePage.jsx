@@ -8,7 +8,7 @@ import {
   getRaceStats,
   getSeriesRaces
 } from "../api";
-import { normalizeSurfaceType } from "../lib/trends";
+import { formatKm, formatLaps, isBackyardRace, normalizeSurfaceType } from "../lib/trends";
 import {
   formatDateFull,
   formatDuration,
@@ -30,6 +30,7 @@ const RACE_TYPE_OPTIONS = [
   { value: "marathon", label: "Maraþon" },
   { value: "trail", label: "Utanvegahlaup" },
   { value: "ultra", label: "Ultra" },
+  { value: "backyard", label: "Bakgarðshlaup" },
   { value: "other", label: "Annað" }
 ];
 
@@ -446,6 +447,14 @@ export default function RacePage({
   }
 
   const surface = normalizeSurfaceType(race.surface_type);
+  // Backyard ultra: laps decide the ranking and the longest time wins, so
+  // everything that reads times as "faster is better" is left out.
+  const isBackyard = isBackyardRace(race.race_type);
+  const lapStats = stats?.lap_stats ?? null;
+  const formatLapCount = (value) =>
+    value === null || value === undefined
+      ? "—"
+      : Number(value).toLocaleString("is-IS", { maximumFractionDigits: 1 });
   const subXBuckets = stats?.sub_x_buckets ?? [];
   const hasAverageRace =
     Boolean(stats?.comparison) &&
@@ -465,11 +474,18 @@ export default function RacePage({
     (maxValue, row) => Math.max(maxValue, row.total ?? 0),
     0
   );
-  const keyTimeRows = [
-    { key: "winner", label: "Besti tími", value: stats?.time_stats?.winner },
-    { key: "average", label: "Meðaltími", value: stats?.time_stats?.average },
-    { key: "p50", label: "Miðgildi", value: stats?.time_stats?.p50 }
-  ];
+  const keyTimeRows = isBackyard
+    ? [
+        { key: "winner", label: "Flestir hringir", text: formatLapCount(lapStats?.winner) },
+        { key: "average", label: "Meðaltal", text: formatLapCount(lapStats?.average) },
+        { key: "p50", label: "Miðgildi", text: formatLapCount(lapStats?.median) },
+        { key: "time", label: "Tími sigurvegara", value: stats?.time_stats?.winner }
+      ]
+    : [
+        { key: "winner", label: "Besti tími", value: stats?.time_stats?.winner },
+        { key: "average", label: "Meðaltími", value: stats?.time_stats?.average },
+        { key: "p50", label: "Miðgildi", value: stats?.time_stats?.p50 }
+      ];
   const rawPercentileMarkers = [
     { key: "p10", label: "P10", value: stats?.time_stats?.p10 },
     { key: "p25", label: "P25", value: stats?.time_stats?.p25 },
@@ -579,16 +595,35 @@ export default function RacePage({
             <span className="stat-num">{stats?.total_results ?? results.length}</span>
             <span className="stat-label">Úrslit</span>
           </div>
-          <div>
-            <span className="stat-num stat-num-accent">
-              {formatDuration(stats?.time_stats?.winner ?? race.winning_time)}
-            </span>
-            <span className="stat-label">Sigurtími</span>
-          </div>
-          <div>
-            <span className="stat-num">{formatPercent(stats?.finish_rate)}</span>
-            <span className="stat-label">Markhlutfall</span>
-          </div>
+          {isBackyard ? (
+            <>
+              <div>
+                <span className="stat-num stat-num-accent">
+                  {formatLapCount(lapStats?.winner ?? race.winning_laps)}
+                </span>
+                <span className="stat-label">Hringir sigurvegara</span>
+              </div>
+              <div>
+                <span className="stat-num">
+                  {formatDuration(stats?.time_stats?.winner ?? race.winning_time)}
+                </span>
+                <span className="stat-label">Tími sigurvegara</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <span className="stat-num stat-num-accent">
+                  {formatDuration(stats?.time_stats?.winner ?? race.winning_time)}
+                </span>
+                <span className="stat-label">Sigurtími</span>
+              </div>
+              <div>
+                <span className="stat-num">{formatPercent(stats?.finish_rate)}</span>
+                <span className="stat-label">Markhlutfall</span>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -670,7 +705,13 @@ export default function RacePage({
                     </div>
                     <div className="correction-current-item">
                       <span>Núverandi vegalengd</span>
-                      <strong>{race.distance_km ? `${race.distance_km} km` : "-"}</strong>
+                      <strong>
+                        {isBackyard
+                          ? `${formatKm(race.distance_km)} hringur`
+                          : race.distance_km
+                            ? `${race.distance_km} km`
+                            : "-"}
+                      </strong>
                     </div>
                     <div className="correction-current-item">
                       <span>Núverandi grein</span>
@@ -801,7 +842,8 @@ export default function RacePage({
 
       {stats ? (
         <>
-          <div className="stats-columns">
+          <div className={`stats-columns${isBackyard ? " stats-columns-single" : ""}`}>
+            {isBackyard ? null : (
             <section className="card">
               <div className="comparison-head">
                 <h2 className="stat-card-title">
@@ -886,11 +928,18 @@ export default function RacePage({
                 </p>
               )}
             </section>
+            )}
 
             <section className="card">
-              <h2 className="stat-card-title">Tímadreifing hlaupara</h2>
+              <h2 className="stat-card-title">
+                {isBackyard ? "Dreifing hringja" : "Tímadreifing hlaupara"}
+              </h2>
               <p className="stat-card-sub">
-                {stats.finished} luku · DNF {stats.dnf} · DNS {stats.dns} · DQ {stats.dq}
+                {isBackyard
+                  ? `${stats.finished} luku a.m.k. einum hring · hringurinn er ${formatKm(
+                      lapStats?.lap_km ?? race.distance_km
+                    )}`
+                  : `${stats.finished} luku · DNF ${stats.dnf} · DNS ${stats.dns} · DQ ${stats.dq}`}
               </p>
               {hasAverageRace ? (
                 <p className="dist-legend">
@@ -970,12 +1019,12 @@ export default function RacePage({
                   </div>
                 </div>
                 <div>
-                  <h3>Lykiltímar</h3>
+                  <h3>{isBackyard ? "Hringir" : "Lykiltímar"}</h3>
                   <div className="key-times">
                     {keyTimeRows.map((item) => (
                       <Fragment key={item.key}>
                         <span>{item.label}</span>
-                        <strong>{formatDuration(item.value)}</strong>
+                        <strong>{item.text ?? formatDuration(item.value)}</strong>
                       </Fragment>
                     ))}
                   </div>
@@ -984,7 +1033,7 @@ export default function RacePage({
             </section>
           </div>
 
-          {percentileDistribution.length ? (
+          {percentileDistribution.length && !isBackyard ? (
             <section className="card percentile-card">
               <div className="section-head">
                 <h2 className="stat-card-title">Dreifing lokatíma · P10–P90</h2>
@@ -1034,6 +1083,7 @@ export default function RacePage({
             </section>
           ) : null}
 
+          {isBackyard ? null : (
           <div className="stats-columns">
             <section className="card card-table">
               <div className="gt-head cols-age">
@@ -1073,6 +1123,7 @@ export default function RacePage({
               )}
             </section>
           </div>
+          )}
         </>
       ) : null}
 
@@ -1134,8 +1185,8 @@ export default function RacePage({
               <span className="ta-r">F.ár</span>
               <span>Félag</span>
               <span className="ta-r">Tími</span>
-              <span className="ta-r">Flögutími</span>
-              <span className="ta-r">Á eftir</span>
+              <span className="ta-r">{isBackyard ? "Hringir" : "Flögutími"}</span>
+              <span className="ta-r">{isBackyard ? "Vegalengd" : "Á eftir"}</span>
               <span>Staða</span>
             </div>
             {results.map((row) => {
@@ -1196,15 +1247,40 @@ export default function RacePage({
                       {finishTime}
                     </span>
                   )}
-                  {chipTime === "-" || !row.chip_time ? (
-                    <span className="ta-r cell-dash">—</span>
+                  {isBackyard ? (
+                    <>
+                      {row.laps === null || row.laps === undefined ? (
+                        <span className="ta-r cell-dash">—</span>
+                      ) : (
+                        <span
+                          className={`ta-r cell-mono${
+                            row.position === 1 || rowIsFocused ? " cell-mono-strong" : ""
+                          }`}
+                          style={{ fontSize: 13 }}
+                          title={formatLaps(row.laps)}
+                        >
+                          {row.laps}
+                        </span>
+                      )}
+                      {row.distance_km ? (
+                        <span className="ta-r cell-mono-muted">{formatKm(row.distance_km)}</span>
+                      ) : (
+                        <span className="ta-r cell-dash">—</span>
+                      )}
+                    </>
                   ) : (
-                    <span className="ta-r cell-mono-muted">{chipTime}</span>
-                  )}
-                  {timeBehind === "-" ? (
-                    <span className="ta-r cell-dash">—</span>
-                  ) : (
-                    <span className="ta-r cell-mono-muted">{timeBehind}</span>
+                    <>
+                      {chipTime === "-" || !row.chip_time ? (
+                        <span className="ta-r cell-dash">—</span>
+                      ) : (
+                        <span className="ta-r cell-mono-muted">{chipTime}</span>
+                      )}
+                      {timeBehind === "-" ? (
+                        <span className="ta-r cell-dash">—</span>
+                      ) : (
+                        <span className="ta-r cell-mono-muted">{timeBehind}</span>
+                      )}
+                    </>
                   )}
                   <span className={statusClassName(row.status)}>{birtaStodu(row.status)}</span>
                 </div>

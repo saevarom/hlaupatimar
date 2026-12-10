@@ -590,7 +590,11 @@ class TimatakaScraper:
     def _determine_race_type_from_name(self, name: str) -> str:
         """Determine race type from race name"""
         name_lower = name.lower()
-        
+
+        # Checked first: backyard names also contain 'hlaup' or 'ultra'.
+        if 'bakgar' in name_lower or 'backyard' in name_lower:
+            return 'backyard'
+
         type_mappings = {
             'hálf': 'half_marathon',
             'half': 'half_marathon',
@@ -1281,6 +1285,8 @@ class TimatakaScraper:
                 'race_name': race_name,
                 'results_count': len(results),
                 'headers': headers,
+                # A 'Laps' column marks a backyard ultra results table.
+                'format': 'backyard' if 'laps' in headers else 'standard',
                 'results': results
             }
             
@@ -1344,14 +1350,16 @@ class TimatakaScraper:
                         headers.append('bib')
                     elif header_text in ['name', 'participant']:
                         headers.append('name')
-                    elif header_text in ['year', 'birth year', 'age']:
+                    elif header_text in ['year', 'birth year', 'age', 'yob']:
                         headers.append('year')
                     elif header_text in ['club', 'team']:
                         headers.append('club')
                     elif header_text in ['split', 'splits']:
                         headers.append('split')
-                    elif header_text in ['time', 'finish time', 'final']:
+                    elif header_text in ['time', 'finish time', 'final', 'race time']:
                         headers.append('time')
+                    elif header_text in ['laps', 'hringir']:
+                        headers.append('laps')
                     elif header_text in ['behind', 'time behind']:
                         headers.append('behind')
                     elif header_text in ['chiptime', 'chip time']:
@@ -1376,7 +1384,9 @@ class TimatakaScraper:
             
             result_data = self._parse_result_cells(cells, headers, race_date=race_date)
             
-            if result_data.get('name') and result_data.get('finish_time'):
+            # A backyard runner who never completed a lap has laps but no time.
+            has_outcome = result_data.get('finish_time') or result_data.get('laps') is not None
+            if result_data.get('name') and has_outcome:
                 results.append(result_data)
         
         return results
@@ -1409,6 +1419,8 @@ class TimatakaScraper:
                     result_data['time_behind'] = self._parse_time_behind(cell_text)
                 elif header == 'chiptime':
                     result_data['chip_time'] = self._parse_time(cell_text)
+                elif header == 'laps':
+                    result_data['laps'] = self._parse_rank(cell_text)
                 else:
                     result_data[header] = cell_text
 
@@ -1513,8 +1525,9 @@ class TimatakaScraper:
         # Clean the text
         time_str = text.strip()
         
-        # Handle format like "03:11:35" (hours:minutes:seconds)
-        time_pattern = r'(\d{1,2}):(\d{2}):(\d{2})'
+        # Handle format like "03:11:35" (hours:minutes:seconds). Three hour
+        # digits cover backyard ultras that run past 100 hours.
+        time_pattern = r'(\d{1,3}):(\d{2}):(\d{2})'
         match = re.search(time_pattern, time_str)
         
         if match:

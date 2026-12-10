@@ -3,8 +3,11 @@ import { getRunnerDetail } from "../api";
 import TrendChart from "./TrendChart";
 import {
   buildTrends,
+  formatKm,
+  formatLaps,
   getPersonalBest,
   getSurfaceCategories,
+  isBackyardRace,
   normalizeSurfaceType
 } from "../lib/trends";
 import {
@@ -519,9 +522,15 @@ export default function RunnerPage({ runnerId, onBack, onOpenRace }) {
                     </span>
                   )}
                   <span className="cell-muted-sm">{normalizeSurfaceType(race.surface_type).label}</span>
-                  <span className="ta-r cell-mono">
-                    {race.distance_km ? `${race.distance_km} km` : "—"}
-                  </span>
+                  {isBackyardRace(race.race_type) ? (
+                    <span className="ta-r cell-mono" title={formatLaps(race.laps)}>
+                      {race.laps ? formatKm(race.distance_km) : "—"}
+                    </span>
+                  ) : (
+                    <span className="ta-r cell-mono">
+                      {race.distance_km ? `${race.distance_km} km` : "—"}
+                    </span>
+                  )}
                   {finishTime === "-" ? (
                     <span className="ta-r cell-dash">—</span>
                   ) : (
