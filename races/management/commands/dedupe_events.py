@@ -8,8 +8,16 @@ time afterwards, with its own copy of the races and results.
 
 This command groups events by `ScrapingService.timataka_event_key`, keeps one
 event per group and deletes the others, but only when every race of a
-duplicate also exists on the kept event (same results URL) with at least as
-many results. Anything else is reported and left alone.
+duplicate is redundant:
+
+- the kept event has a race with the same results URL (ignoring scheme and
+  `www.`) and at least as many results, or
+- every one of the race's results (bib and finish time) is already stored on
+  the kept event. This covers an event first saved as a single race at
+  `/urslit/` and later rediscovered with one race per distance.
+
+A duplicate with pending correction suggestions is never deleted. Anything
+else is reported and left alone.
 """
 
 from collections import defaultdict
@@ -18,7 +26,9 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Count
 
-from races.models import Event, Race
+import re
+
+from races.models import Event, Race, RaceCorrectionSuggestion, Result
 from races.services import ScrapingService
 
 
@@ -60,13 +70,14 @@ class Command(BaseCommand):
 
             keep = self._choose_event_to_keep(events)
             kept_results = self._results_by_url(keep)
+            kept_result_keys = self._result_keys(Result.objects.filter(race__event=keep))
             self.stdout.write(f"{key}: keeping event {keep.id} ({keep.url})")
 
             for duplicate in events:
                 if duplicate.id == keep.id:
                     continue
 
-                problem = self._why_not_safe(duplicate, kept_results)
+                problem = self._why_not_safe(duplicate, kept_results, kept_result_keys)
                 if problem:
                     skipped += 1
                     self.stdout.write(
@@ -95,16 +106,29 @@ class Command(BaseCommand):
         )
 
     @staticmethod
-    def _results_by_url(event):
-        """Result counts for an event's races, keyed by results URL."""
+    def _url_key(results_url):
+        """Results URL without scheme or `www.`, so both host spellings match."""
+        return re.sub(r'^https?://(?:www\.)?', '', (results_url or '').strip(), flags=re.IGNORECASE).lower()
+
+    @classmethod
+    def _results_by_url(cls, event):
+        """Result counts for an event's races, keyed by normalised results URL."""
         counts = defaultdict(int)
         for row in (
             Race.objects.filter(event=event)
             .values('results_url')
             .annotate(result_count=Count('results'))
         ):
-            counts[row['results_url']] += row['result_count']
+            counts[cls._url_key(row['results_url'])] += row['result_count']
         return counts
+
+    @staticmethod
+    def _result_keys(results):
+        """Identity of each result: bib (or runner name when there is no bib) and finish time."""
+        return {
+            (bib or name, finish_time)
+            for bib, name, finish_time in results.values_list('bib_number', 'runner__name', 'finish_time')
+        }
 
     def _choose_event_to_keep(self, events):
         """Prefer the event with the most results, then the event-page URL, then the oldest."""
@@ -115,19 +139,25 @@ class Command(BaseCommand):
 
         return sorted(events, key=sort_key)[0]
 
-    def _why_not_safe(self, duplicate, kept_results):
+    def _why_not_safe(self, duplicate, kept_results, kept_result_keys):
         """Return a reason the duplicate must be kept, or '' when it is redundant."""
-        duplicate_results = self._results_by_url(duplicate)
-        for results_url, result_count in duplicate_results.items():
-            if not results_url:
-                if result_count:
-                    return "it has a race with results but no results URL"
+        pending = RaceCorrectionSuggestion.objects.filter(race__event=duplicate).count()
+        if pending:
+            return f"it has {pending} correction suggestions"
+
+        for race in Race.objects.filter(event=duplicate).annotate(result_count=Count('results')).order_by('id'):
+            url_key = self._url_key(race.results_url)
+            if url_key and url_key in kept_results and kept_results[url_key] >= race.result_count:
                 continue
-            if results_url not in kept_results:
-                return f"its race {results_url} is not on the kept event"
-            if kept_results[results_url] < result_count:
+
+            if race.result_count:
+                missing = self._result_keys(Result.objects.filter(race=race)) - kept_result_keys
+                if not missing:
+                    continue
                 return (
-                    f"its race {results_url} has more results "
-                    f"({result_count}) than the kept event's ({kept_results[results_url]})"
+                    f"its race {race.id} ({race.results_url}) has {len(missing)} of "
+                    f"{race.result_count} results that are not on the kept event"
                 )
+
+            return f"its race {race.id} ({race.results_url}) is not on the kept event"
         return ''
