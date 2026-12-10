@@ -190,3 +190,99 @@ class ResultDedupeTests(TestCase):
 
         self.assertEqual(Result.objects.filter(race=self.race).count(), 2)
         self.assertIn('Would delete 1 duplicate results', out.getvalue())
+
+    def _row(self, name, bib, time, year=None, status='finished', days_ago=0):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        runner, _ = Runner.objects.get_or_create(name=name, birth_year=year, defaults={'nationality': 'ISL'})
+        row = Result.objects.create(
+            race=self.race, runner=runner, bib_number=bib, finish_time=time, status=status
+        )
+        if days_ago:
+            Result.objects.filter(id=row.id).update(created_at=timezone.now() - timedelta(days=days_ago))
+        return row
+
+    def _dedupe(self, *args):
+        out = StringIO()
+        call_command('dedupe_race_results', '--race-ids', str(self.race.id), *args, stdout=out)
+        return out.getvalue()
+
+    def test_respelled_name_on_same_bib_keeps_the_newest_spelling(self):
+        from races.models import Split
+
+        old = self._row('Arnar Petursson', '2522', '0:15:28', 1991, days_ago=1)
+        Split.objects.create(result=old, split_name='1 km', split_time='0:03:00')
+        new = self._row('Arnar Pétursson', '2522', '0:15:28', 1991)
+        short = self._row('Bjarni Páll', '3065', '0:22:00', 1973, days_ago=1)
+        full = self._row('Bjarni Páll Ingason', '3065', '0:22:00', 1973)
+
+        output = self._dedupe()
+
+        self.assertEqual(
+            set(Result.objects.filter(race=self.race).values_list('id', flat=True)), {new.id, full.id}
+        )
+        self.assertEqual(new.splits.count(), 1)
+        self.assertFalse(Runner.objects.filter(name__in=['Arnar Petursson', 'Bjarni Páll']).exists())
+        self.assertIn('Deleted 2 duplicate results and 2 orphaned runner profiles', output)
+        self.assertFalse(Result.objects.filter(id__in=[old.id, short.id]).exists())
+
+    def test_respelled_name_with_a_different_time_is_left_alone(self):
+        self._row('Arnar Petursson', '2522', '0:15:28', 1991, days_ago=1)
+        self._row('Arnar Pétursson', '2522', '0:15:40', 1991)
+
+        self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 2)
+
+    def test_different_people_on_the_same_bib_are_left_alone(self):
+        self._row('Heiðar Ingi Lýðsson', '2847', '0:22:08', 2014, days_ago=1)
+        self._row('Anna Jónsdóttir', '2847', '0:22:08', 1980)
+
+        self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 2)
+
+    def test_swapped_bib_leftovers_keep_the_newest_bib(self):
+        self._row('Heiðar Ingi Lýðsson', '2847', '0:22:08', 2014, days_ago=1)
+        self._row('Vigdís Helgadottir', '2845', '0:29:45', 1980, days_ago=1)
+        heidar = self._row('Heiðar Ingi Lýðsson', '2845', '0:22:08', 2014)
+        vigdis = self._row('Vigdís Helgadottir', '2847', '0:29:45', 1980)
+
+        output = self._dedupe()
+
+        self.assertEqual(
+            set(Result.objects.filter(race=self.race).values_list('id', flat=True)), {heidar.id, vigdis.id}
+        )
+        self.assertEqual(Runner.objects.filter(name__in=['Heiðar Ingi Lýðsson', 'Vigdís Helgadottir']).count(), 2)
+        self.assertIn('Deleted 2 duplicate results and 0 orphaned runner profiles', output)
+
+    def test_same_runner_with_two_bibs_and_different_times_is_left_alone(self):
+        self._row('Jón Jónsson', '10', '0:20:00', 1980, days_ago=1)
+        self._row('Jón Jónsson', '11', '0:25:00', 1980)
+        self._row('Dnf Person', '20', '0:00:00', 1990, status='dnf', days_ago=1)
+        self._row('Dnf Person', '21', '0:00:00', 1990, status='dnf')
+
+        self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 4)
+
+    def test_new_rules_dry_run_changes_nothing(self):
+        self._row('Arnar Petursson', '2522', '0:15:28', 1991, days_ago=1)
+        self._row('Arnar Pétursson', '2522', '0:15:28', 1991)
+
+        output = self._dedupe('--dry-run')
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 2)
+        self.assertEqual(Runner.objects.filter(name='Arnar Petursson').count(), 1)
+        self.assertIn('Would delete 1 duplicate results and 1 orphaned runner profiles', output)
+
+    def test_participant_listed_twice_in_one_scrape_is_left_alone(self):
+        self._row('Ekkert nafn - Skráður á staðnum', '89', '2:10:00')
+        self._row('Ekkert nafn - Rásnúmer 89', '89', '2:10:00')
+        self._row('Sama Manneskja', '40', '0:45:00', 1980)
+        self._row('Sama Manneskja', '41', '0:45:00', 1980)
+
+        self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 4)

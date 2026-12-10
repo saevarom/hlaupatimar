@@ -211,6 +211,7 @@ class Command(BaseCommand):
         success_count = 0
         error_count = 0
         total_results_saved = 0
+        total_results_pruned = 0
         
         for race in races:
             processed_count += 1
@@ -272,6 +273,8 @@ class Command(BaseCommand):
                     ('male', 'cat=m'),
                     ('female', 'cat=f')
                 ]
+                seen_result_ids = set()
+                pages_complete = True
 
                 for gender_name, cat_param in gender_categories:
                     # Create gender-specific URL by replacing cat=overall with the gender category
@@ -283,6 +286,7 @@ class Command(BaseCommand):
                         gender_url = f"{results_url}{separator}{cat_param}"
                     else:
                         # Skip if URL has different category format
+                        pages_complete = False
                         continue
                     
                     if self.verbosity >= 2:
@@ -296,6 +300,7 @@ class Command(BaseCommand):
                             self.stdout.write(
                                 self.style.WARNING(f"    Skipping {gender_name}: Could not fetch results page")
                             )
+                        pages_complete = False
                         continue
                     
                     # Process results for this gender (skip existing check since we already cleared above)
@@ -310,6 +315,10 @@ class Command(BaseCommand):
                     race_total_saved += result_stats['saved']
                     race_total_scraped += result_stats['scraped'] 
                     race_total_errors += result_stats['errors']
+                    seen_result_ids.update(result_stats.get('result_ids', []))
+
+                if pages_complete and race_total_errors == 0:
+                    total_results_pruned += self._prune_stale_results(race, results_url, seen_result_ids)
                 
                 success_count += 1
                 total_results_saved += race_total_saved
@@ -340,12 +349,53 @@ class Command(BaseCommand):
             self.stdout.write("\nRace results processing completed!")
             self.stdout.write(f"  Races processed: {success_count}")
             self.stdout.write(f"  Total results saved: {total_results_saved}")
+            self.stdout.write(f"  Stale results removed: {total_results_pruned}")
             self.stdout.write(f"  Errors: {error_count}")
             
             if error_count > 0:
                 self.stdout.write(
                     self.style.WARNING(f"⚠️  {error_count} errors occurred during processing. Check logs for details.")
                 )
+
+    def _prune_stale_results(self, race, results_url, seen_result_ids):
+        """
+        Remove stored results the source no longer lists, after a complete re-scrape.
+
+        The gender pages may not cover everyone, so the overall page is fetched
+        (only when there is something to remove) and any row it still lists is
+        kept. Returns the number of rows removed.
+        """
+        if not seen_result_ids:
+            return 0
+        if not Result.objects.filter(race=race).exclude(id__in=seen_result_ids).exists():
+            return 0
+
+        overall_html = self._fetch_results_page(results_url, race=race, force_refresh=True)
+        if not overall_html:
+            return 0
+        try:
+            overall = self.service.timataka_scraper.scrape_race_results(
+                overall_html, race.id, race_date=race.date
+            )
+        except Exception as e:
+            logger.warning(f"Not pruning race {race.id}: could not parse overall page: {str(e)}")
+            return 0
+        if not overall.get('results'):
+            return 0
+
+        outcome = self.service.prune_results_missing_from_source(
+            race, seen_result_ids, source_rows=overall['results']
+        )
+        if self.verbosity >= 2 and (outcome['pruned'] or outcome['refused']):
+            if outcome['refused']:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"    Not removing {outcome['refused']} results missing from the source: too many"
+                    )
+                )
+            else:
+                self.stdout.write(f"    Removed {outcome['pruned']} results no longer listed by the source")
+        return outcome['pruned']
 
     def _build_results_url(self, race):
         # Corsa races have their own URL scheme (results.corsa.is/<slug>/<id>/overall)
