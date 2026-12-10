@@ -1,33 +1,32 @@
-from ninja import Router, File
-from ninja.files import UploadedFile
+from ninja import Router
 from django.shortcuts import get_object_or_404
-from django.db.models import Q, Count, Case, When, Exists, IntegerField, OuterRef, Subquery, DurationField
+from django.db.models import Aggregate, Q, Count, Case, F, Min, When, Exists, IntegerField, OuterRef, Subquery, DurationField
 from django.http import Http404
 from django.http import JsonResponse
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from typing import Dict, List, Optional
+import hashlib
 from datetime import date, timedelta
 from django.utils import timezone
 from collections import defaultdict
 
-from .models import Event, Race, RaceCorrectionSuggestion, Result, Split, Runner, RunnerAlias, SourceVisibility
+from .models import Event, Race, RaceCorrectionSuggestion, Result, Runner, RunnerAlias, SourceVisibility
 from .schemas import (
-    RaceSchema, RaceCreateSchema, RaceListFilterSchema,
-    ResultSchema, ResultCreateSchema,
-    SplitSchema, SplitCreateSchema,
-    ScrapingResultSchema, HTMLContentSchema,
+    RaceSchema, RaceListFilterSchema,
     RunnerSchema, RunnerSearchSchema, RunnerDetailSchema, RaceResultRowSchema, EventSummarySchema,
     RaceStatsSchema, RaceTimeStatsSchema, RaceTimeBucketSchema, RaceGenderStatsSchema,
     RaceAgeBandStatsSchema, RaceClubStatsSchema, RaceComparisonSchema, RaceComparisonMetricSchema,
     PaginatedRaceListSchema, RaceCorrectionSuggestionCreateSchema, RaceCorrectionSuggestionSchema
 )
-from .services import ScrapingService, TimatakaScrapingError
+from .services import ScrapingService
 
 router = Router()
 
 
 def _public_races():
-    return Race.public.all()
+    # cached_html holds whole scraped pages; no read endpoint needs it.
+    return Race.public.defer("cached_html")
 
 
 def _public_events():
@@ -143,6 +142,14 @@ def _get_profile_race_counts(runners: List[Runner]) -> Dict[int, int]:
         canonical_id: len(race_ids)
         for canonical_id, race_ids in race_ids_by_canonical.items()
     }
+
+
+class _MedianDuration(Aggregate):
+    """Median of a duration column (PostgreSQL PERCENTILE_CONT, linear interpolation)."""
+
+    function = "PERCENTILE_CONT"
+    template = "%(function)s(0.5) WITHIN GROUP (ORDER BY %(expressions)s)"
+    output_field = DurationField()
 
 
 def _with_winning_time(queryset):
@@ -391,7 +398,15 @@ def _build_race_speed_data(
         return {}
 
     peer_races = list(
-        _public_races().filter(date__lte=today).only(
+        _public_races()
+        .filter(
+            date__lte=today,
+            discipline="running",
+            race_type__in=sorted({race.race_type for race in requested_races}),
+            surface_type__in=["road", "mixed"],
+        )
+        .order_by()
+        .only(
             "id",
             "discipline",
             "race_type",
@@ -421,34 +436,42 @@ def _build_race_speed_data(
     if normalized_gender in {"F", "M"}:
         results_queryset = results_queryset.filter(runner__gender=normalized_gender)
 
-    seconds_by_race_id: Dict[int, List[float]] = defaultdict(list)
-    for race_id, finish_time in results_queryset.values_list("race_id", "finish_time").order_by("race_id", "finish_time"):
-        seconds_by_race_id[int(race_id)].append(float(finish_time.total_seconds()))
+    # Aggregate per race in the database instead of loading every finish time.
+    stats_by_race_id: Dict[int, Dict[str, object]] = {
+        int(row["race_id"]): row
+        for row in results_queryset.order_by()
+        .values("race_id")
+        .annotate(
+            finishers=Count("id"),
+            winner=Min("finish_time"),
+            median=_MedianDuration("finish_time"),
+        )
+        .filter(finishers__gte=minimum_finishers)
+    }
 
     cohort_rows: Dict[str, List[Dict[str, object]]] = defaultdict(list)
     race_stats: Dict[int, Dict[str, object]] = {}
     peer_race_by_id = {int(race.id): race for race in peer_races}
 
     for peer_race_id in peer_race_ids:
-        sorted_seconds = seconds_by_race_id.get(peer_race_id, [])
-        if len(sorted_seconds) < minimum_finishers:
+        stats = stats_by_race_id.get(peer_race_id)
+        if not stats or stats["winner"] is None or stats["median"] is None:
             continue
 
-        median_seconds = _percentile_seconds(sorted_seconds, 0.50)
-        if median_seconds is None:
-            continue
+        winner_seconds = float(stats["winner"].total_seconds())
+        median_seconds = float(stats["median"].total_seconds())
         if not _is_plausible_race_performance(
             peer_race_by_id[peer_race_id],
-            winner_seconds=sorted_seconds[0],
+            winner_seconds=winner_seconds,
             median_seconds=median_seconds,
         ):
             continue
 
         row = {
             "race_id": peer_race_id,
-            "winner_seconds": sorted_seconds[0],
+            "winner_seconds": winner_seconds,
             "median_seconds": median_seconds,
-            "finishers": len(sorted_seconds),
+            "finishers": int(stats["finishers"]),
             "cohort_key": peer_cohort_by_race_id[peer_race_id],
         }
         race_stats[peer_race_id] = row
@@ -504,8 +527,12 @@ def _build_race_speed_data(
     return speed_data
 
 
-def _attach_race_speed_fields(race_items: List[Race]) -> List[Race]:
-    speed_data_by_race_id = _build_race_speed_data(race_items)
+def _attach_race_speed_fields(
+    race_items: List[Race],
+    speed_data_by_race_id: Optional[Dict[int, Dict[str, object]]] = None,
+) -> List[Race]:
+    if speed_data_by_race_id is None:
+        speed_data_by_race_id = _build_race_speed_data(race_items)
     for race in race_items:
         race.median_finish_time = None
         race.finisher_count = None
@@ -528,57 +555,75 @@ def _attach_race_speed_fields(race_items: List[Race]) -> List[Race]:
     return race_items
 
 
-def _winning_time_seconds(value: Optional[timedelta]) -> Optional[float]:
-    if value is None:
-        return None
-    return float(value.total_seconds())
+_SPEED_ORDERINGS = {"speed_fastest", "speed_slowest"}
+
+_SPEED_INPUT_FIELDS = ("id", "date", "discipline", "race_type", "surface_type", "distance_km")
 
 
-def _sort_race_items(race_items: List[Race], order_by: str) -> List[Race]:
+def _race_db_ordering(order_by: str):
     if order_by == "date_asc":
-        race_items.sort(key=lambda race: (race.date, race.id))
-    elif order_by == "speed_fastest":
-        race_items.sort(
-            key=lambda race: (
-                race.speed_index is None,
-                race.speed_index if race.speed_index is not None else float("inf"),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "speed_slowest":
-        race_items.sort(
-            key=lambda race: (
-                race.speed_index is None,
-                -(race.speed_index if race.speed_index is not None else 0.0),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "winning_fastest":
-        race_items.sort(
-            key=lambda race: (
-                race.winning_time is None,
-                _winning_time_seconds(race.winning_time)
-                if race.winning_time is not None
-                else float("inf"),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "winning_slowest":
-        race_items.sort(
-            key=lambda race: (
-                race.winning_time is None,
-                -(_winning_time_seconds(race.winning_time) or 0.0),
-                race.date,
-                race.id,
-            )
-        )
-    else:
-        race_items.sort(key=lambda race: (race.date, race.id), reverse=True)
+        return ["date", "id"]
+    if order_by == "winning_fastest":
+        return [F("winning_time").asc(nulls_last=True), "date", "id"]
+    if order_by == "winning_slowest":
+        return [F("winning_time").desc(nulls_last=True), "date", "id"]
+    return ["-date", "-id"]
 
-    return race_items
+
+def _paginate_races(
+    queryset,
+    order_by: str,
+    require_speed_index: bool,
+    offset: int,
+    limit: int,
+):
+    """
+    Return (page_items, total) for a filtered race queryset.
+
+    Date and winning-time orderings are sorted and sliced in the database, so
+    only the requested page is loaded. The speed index is derived from cohort
+    statistics and cannot be expressed in SQL; when it is needed for sorting or
+    filtering, only the few columns it depends on are loaded for the full set,
+    and full rows are fetched for the page alone.
+    """
+    speed_data = None
+
+    if require_speed_index or order_by in _SPEED_ORDERINGS:
+        light_races = list(queryset.order_by().only(*_SPEED_INPUT_FIELDS))
+        speed_data = _build_race_speed_data(light_races)
+
+        def speed_index_of(race):
+            return (speed_data.get(int(race.id)) or {}).get("speed_index")
+
+        if require_speed_index:
+            light_races = [race for race in light_races if speed_index_of(race) is not None]
+
+        if order_by in _SPEED_ORDERINGS:
+            sign = 1.0 if order_by == "speed_fastest" else -1.0
+            light_races.sort(
+                key=lambda race: (
+                    speed_index_of(race) is None,
+                    sign * (speed_index_of(race) or 0.0),
+                    race.date,
+                    race.id,
+                )
+            )
+            total = len(light_races)
+            page_ids = [int(race.id) for race in light_races[offset:offset + limit]]
+            by_id = {
+                int(race.id): race
+                for race in _with_winning_time(queryset.filter(id__in=page_ids))
+            }
+            items = [by_id[race_id] for race_id in page_ids if race_id in by_id]
+            return _attach_race_speed_fields(items, speed_data), total
+
+        queryset = queryset.filter(id__in=[int(race.id) for race in light_races])
+
+    total = queryset.count()
+    items = list(
+        _with_winning_time(queryset).order_by(*_race_db_ordering(order_by))[offset:offset + limit]
+    )
+    return _attach_race_speed_fields(items, speed_data), total
 
 
 def _build_series_comparison(
@@ -685,90 +730,6 @@ def _build_race_comparison(
     )
 
 
-@router.post("/scrape", response=ScrapingResultSchema)
-def scrape_html_content(request, payload: HTMLContentSchema):
-    """
-    Scrape race data from Timataka.net HTML content.
-    
-    This endpoint accepts HTML content and extracts race information from it.
-    Optionally saves the races to the database.
-    """
-    try:
-        scraping_service = ScrapingService()
-        
-        # Validate HTML content
-        if not payload.html_content or len(payload.html_content.strip()) < 100:
-            return ScrapingResultSchema(
-                success=False,
-                message="HTML content is too short or empty"
-            )
-        
-        if payload.save_to_db:
-            # Scrape and save to database
-            result = scraping_service.scrape_and_save_races(
-                payload.html_content,
-                payload.source_url,
-                overwrite=payload.overwrite_existing
-            )
-            
-            # Get the recently scraped races for response
-            if result['saved'] > 0 or result['updated'] > 0:
-                recent_races = Race.objects.filter(
-                    source_url=payload.source_url
-                ).order_by('-updated_at')[:result['scraped']]
-                races_data = [RaceSchema.from_orm(race) for race in recent_races]
-            else:
-                races_data = None
-            
-            return ScrapingResultSchema(
-                success=True,
-                message=f"Scraped {result['scraped']} races, saved {result['saved']}, updated {result['updated']}, skipped {result['skipped']}, errors {result['errors']}",
-                scraped=result['scraped'],
-                saved=result['saved'],
-                updated=result['updated'],
-                skipped=result['skipped'],
-                errors=result['errors'],
-                races=races_data
-            )
-        else:
-            # Just scrape without saving
-            races_data = scraping_service.scrape_races_only(
-                payload.html_content,
-                payload.source_url
-            )
-            
-            # Convert to schema format
-            races_schemas = []
-            for race_data in races_data:
-                # Remove fields not in schema
-                race_data_clean = {k: v for k, v in race_data.items() if k != 'start_time'}
-                # Add required fields for schema
-                race_data_clean.update({
-                    'id': 0,  # Placeholder for non-saved races
-                    'created_at': '2025-01-01T00:00:00Z',
-                    'updated_at': '2025-01-01T00:00:00Z'
-                })
-                races_schemas.append(race_data_clean)
-            
-            return ScrapingResultSchema(
-                success=True,
-                message=f"Successfully scraped {len(races_data)} races (not saved to database)",
-                scraped=len(races_data),
-                races=races_schemas
-            )
-            
-    except TimatakaScrapingError as e:
-        return ScrapingResultSchema(
-            success=False,
-            message=f"Scraping error: {str(e)}"
-        )
-    except Exception as e:
-        return ScrapingResultSchema(
-            success=False,
-            message=f"Unexpected error: {str(e)}"
-        )
-
-
 @router.get("/scrape/supported-types")
 def get_supported_race_types(request):
     """Get list of supported race types for scraping"""
@@ -805,19 +766,8 @@ def search_races(
     if surface_type:
         queryset = queryset.filter(surface_type=surface_type)
 
-    race_items = list(
-        _with_winning_time(queryset)
-    )
-    _attach_race_speed_fields(race_items)
-
-    if require_speed_index:
-        race_items = [
-            race for race in race_items
-            if race.speed_index is not None
-        ]
-
-    _sort_race_items(race_items, order_by)
-    return race_items[:safe_limit]
+    items, _total = _paginate_races(queryset, order_by, require_speed_index, 0, safe_limit)
+    return items
 
 
 @router.get("/events/latest", response=List[EventSummarySchema])
@@ -923,6 +873,8 @@ def list_races(
     if latest_first:
         queryset = queryset.order_by("-date", "-id")
     
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     return queryset[offset:offset + limit]
 
 
@@ -964,18 +916,9 @@ def browse_races(
     if surface_type:
         queryset = queryset.filter(surface_type=surface_type)
 
-    race_items = list(_with_winning_time(queryset))
-    _attach_race_speed_fields(race_items)
-    if require_speed_index:
-        race_items = [
-            race for race in race_items
-            if race.speed_index is not None
-        ]
-
-    _sort_race_items(race_items, order_by)
-    total = len(race_items)
-
-    items = race_items[safe_offset:safe_offset + safe_limit]
+    items, total = _paginate_races(
+        queryset, order_by, require_speed_index, safe_offset, safe_limit
+    )
 
     return PaginatedRaceListSchema(
         items=items,
@@ -1019,27 +962,97 @@ def list_series_races(request, race_id: int, limit: int = 50):
     )
 
 
-@router.post("/", response=RaceSchema)
-def create_race(request, payload: RaceCreateSchema):
-    """Create a new race"""
-    race = Race.objects.create(**payload.dict())
-    return race
-
-
 @router.get("/{race_id}", response=RaceSchema)
 def get_race(request, race_id: int):
     """Get a specific race by ID"""
     return get_object_or_404(_public_races(), id=race_id)
 
 
+# Limits for the anonymous correction-suggestion endpoint.
+SUGGESTION_MAX_COMMENT_LENGTH = 2000
+SUGGESTION_MAX_NAME_LENGTH = 120
+SUGGESTION_MAX_PER_CLIENT_PER_HOUR = 5
+SUGGESTION_MAX_PENDING_PER_RACE = 5
+SUGGESTION_MAX_PER_HOUR = 30
+
+
+def _client_ip(request) -> str:
+    # nginx overwrites X-Real-IP with the peer address; X-Forwarded-For can
+    # carry values supplied by the client, so it is not used.
+    return (
+        request.META.get("HTTP_X_REAL_IP")
+        or request.META.get("REMOTE_ADDR")
+        or ""
+    ).strip()
+
+
+def _suggestion_client_over_limit(request) -> bool:
+    """Count this attempt against the client's hourly budget."""
+    client_ip = _client_ip(request)
+    if not client_ip:
+        return False
+    # The address is hashed so it is never stored, even in the cache.
+    key = "suggestion-rate:" + hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+    cache.add(key, 0, timeout=3600)
+    try:
+        attempts = cache.incr(key)
+    except ValueError:
+        # The entry expired between add() and incr().
+        cache.set(key, 1, timeout=3600)
+        attempts = 1
+    return attempts > SUGGESTION_MAX_PER_CLIENT_PER_HOUR
+
+
+def _too_many_requests(message: str) -> JsonResponse:
+    response = JsonResponse({"detail": message}, status=429)
+    response["Retry-After"] = "3600"
+    return response
+
+
 @router.post("/{race_id}/correction-suggestions", response=RaceCorrectionSuggestionSchema)
+
 def create_race_correction_suggestion(
     request,
     race_id: int,
     payload: RaceCorrectionSuggestionCreateSchema,
 ):
     race = get_object_or_404(_public_races(), id=race_id)
+
+    comment = (payload.comment or "").strip()
+    submitter_name = (payload.submitter_name or "").strip()
+    if len(comment) > SUGGESTION_MAX_COMMENT_LENGTH:
+        return JsonResponse(
+            {"detail": f"Athugasemd má vera að hámarki {SUGGESTION_MAX_COMMENT_LENGTH} stafir."},
+            status=400,
+        )
+    if len(submitter_name) > SUGGESTION_MAX_NAME_LENGTH:
+        return JsonResponse(
+            {"detail": f"Nafn má vera að hámarki {SUGGESTION_MAX_NAME_LENGTH} stafir."},
+            status=400,
+        )
+
+    # The endpoint is anonymous, so cap how much one client, one race and the
+    # site as a whole can accumulate. The last two are counted in the database
+    # and hold across worker processes.
+    if _suggestion_client_over_limit(request):
+        return _too_many_requests("Of margar tillögur hafa borist frá þér. Reyndu aftur síðar.")
+    if (
+        RaceCorrectionSuggestion.objects.filter(race=race, status="pending").count()
+        >= SUGGESTION_MAX_PENDING_PER_RACE
+    ):
+        return _too_many_requests(
+            "Þetta hlaup á nú þegar nokkrar tillögur sem bíða yfirferðar. Reyndu aftur síðar."
+        )
+    if (
+        RaceCorrectionSuggestion.objects.filter(
+            created_at__gte=timezone.now() - timedelta(hours=1)
+        ).count()
+        >= SUGGESTION_MAX_PER_HOUR
+    ):
+        return _too_many_requests("Of margar tillögur hafa borist nýlega. Reyndu aftur síðar.")
+
     suggestion = RaceCorrectionSuggestion(
+
         race=race,
         current_surface_type=race.surface_type,
         current_distance_km=race.distance_km,
@@ -1049,8 +1062,8 @@ def create_race_correction_suggestion(
         suggested_distance_km=payload.suggested_distance_km,
         suggested_discipline=(payload.suggested_discipline or "").strip(),
         suggested_race_type=(payload.suggested_race_type or "").strip(),
-        comment=(payload.comment or "").strip(),
-        submitter_name=(payload.submitter_name or "").strip(),
+        comment=comment,
+        submitter_name=submitter_name,
         submitter_email=(payload.submitter_email or "").strip(),
     )
     try:
@@ -1059,78 +1072,6 @@ def create_race_correction_suggestion(
         message = exc.messages[0] if getattr(exc, "messages", None) else "Invalid correction suggestion."
         return JsonResponse({"detail": message}, status=400)
     return suggestion
-
-
-@router.put("/{race_id}", response=RaceSchema)
-def update_race(request, race_id: int, payload: RaceCreateSchema):
-    """Update a specific race"""
-    race = get_object_or_404(Race, id=race_id)
-    for attr, value in payload.dict(exclude_unset=True).items():
-        setattr(race, attr, value)
-    race.save()
-    return race
-
-
-@router.delete("/{race_id}")
-def delete_race(request, race_id: int):
-    """Delete a specific race"""
-    race = get_object_or_404(Race, id=race_id)
-    race.delete()
-    return {"success": True}
-
-
-@router.get("/{race_id}/results", response=List[ResultSchema])
-def list_race_results(
-    request, 
-    race_id: int,
-    gender: Optional[str] = None,
-    status: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0
-):
-    """List all results for a specific race"""
-    race = get_object_or_404(_public_races(), id=race_id)
-    queryset = race.results.all()
-    
-    if gender:
-        queryset = queryset.filter(gender=gender)
-    if status:
-        queryset = queryset.filter(status=status)
-    
-    return queryset[offset:offset + limit]
-
-
-@router.post("/{race_id}/results", response=ResultSchema)
-def create_race_result(request, race_id: int, payload: ResultCreateSchema):
-    """Create a new result for a race"""
-    race = get_object_or_404(Race, id=race_id)
-    payload_dict = payload.dict()
-    payload_dict['race_id'] = race.id
-    result = Result.objects.create(**payload_dict)
-    return result
-
-
-@router.get("/results/{result_id}", response=ResultSchema)
-def get_result(request, result_id: int):
-    """Get a specific result by ID"""
-    return get_object_or_404(Result, id=result_id)
-
-
-@router.get("/results/{result_id}/splits", response=List[SplitSchema])
-def list_result_splits(request, result_id: int):
-    """List all splits for a specific result"""
-    result = get_object_or_404(Result, id=result_id)
-    return result.splits.all()
-
-
-@router.post("/results/{result_id}/splits", response=SplitSchema)
-def create_split(request, result_id: int, payload: SplitCreateSchema):
-    """Create a new split for a result"""
-    result = get_object_or_404(Result, id=result_id)
-    payload_dict = payload.dict()
-    payload_dict['result_id'] = result.id
-    split = Split.objects.create(**payload_dict)
-    return split
 
 
 # Runner API endpoints
@@ -1156,7 +1097,8 @@ def search_runners(
     - offset: Number of results to skip (for pagination)
     """
     # Limit the maximum number of results
-    limit = min(limit, 100)
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     
     alias_stable_subquery = RunnerAlias.objects.filter(is_active=True).values_list("alias_stable_id", flat=True)
     alias_runner_id_subquery = RunnerAlias.objects.filter(
@@ -1515,6 +1457,8 @@ def list_race_results_table(
     if status:
         queryset = queryset.filter(status=status)
 
+    limit = max(1, min(limit, 1000))
+    offset = max(0, offset)
     page_results = list(queryset[offset:offset + limit])
     runner_ids = [result.runner_id for result in page_results if result.runner_id]
     alias_map = {

@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 from .scraper import TimatakaScraper, TimatakaScrapingError
 from .corsa_scraper import CorsaScraper, CorsaScrapingError
+from .throttle import throttled_get
 from .models import Race, Runner, RunnerAlias, Result, Split, Event
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ class ScrapingService:
             if race.source == 'corsa.is':
                 # For Corsa, extract results from HTML
                 results_list = scraper._extract_results_from_html(html_content, race.results_url or race.source_url)
+                self.update_corsa_race_date_from_html(race, html_content)
                 results_data = {
                     'results_count': len(results_list),
                     'results': results_list
@@ -95,10 +97,14 @@ class ScrapingService:
                         Result.objects.filter(race=race).delete()
                         logger.info(f"Deleted {existing_results} existing results for race '{race.name}'")
                 
-                # Save each result
+                # Save each result in its own savepoint. Without one, a
+                # database error on a single row poisons the outer
+                # transaction: every later save fails and the whole race
+                # rolls back, while earlier rows were still counted as saved.
                 for result_data in results_data['results']:
                     try:
-                        self._save_result_to_db(result_data, race, gender)
+                        with transaction.atomic():
+                            self._save_result_to_db(result_data, race, gender)
                         result['saved'] += 1
                     except Exception as e:
                         logger.error(f"Error saving result for '{result_data.get('name', 'Unknown')}' (gender={gender}): {str(e)}")
@@ -115,7 +121,54 @@ class ScrapingService:
             logger.error(f"Unexpected error in results scraping: {str(e)}")
             raise TimatakaScrapingError(f"Service error: {str(e)}")
     
+    def update_corsa_race_date_from_html(self, race: Race, html_content: str):
+        """
+        Replace an estimated corsa race date with what the results page shows.
+
+        corsa.is lists events without dates, so discovery stores an estimate.
+        Older results pages embed the real start date, which is used as is.
+        Newer ones only say when the results were generated; a stored date
+        later than that is provably wrong and is pulled back to it.
+
+        Returns the new date when the race was changed, otherwise None.
+        """
+        if race.source != 'corsa.is' or not html_content:
+            return None
+
+        scraper = self.corsa_scraper
+        new_date = scraper.extract_race_date_from_html(
+            html_content, race.results_url or race.source_url or ''
+        )
+        if new_date is None:
+            generated_date = scraper.extract_results_generated_date(html_content)
+            if generated_date is not None and race.date and race.date > generated_date:
+                new_date = generated_date
+
+        if new_date is None or new_date == race.date:
+            return None
+
+        logger.info(
+            "Corrected corsa race date: race_id=%s %s -> %s", race.id, race.date, new_date
+        )
+        # update() rather than save(): only the date changes, and save() would
+        # re-run discipline, surface and distance inference.
+        Race.objects.filter(id=race.id).update(date=new_date)
+        race.date = new_date
+
+        if race.event_id:
+            earliest = (
+                Race.objects.filter(event_id=race.event_id)
+                .order_by('date')
+                .values_list('date', flat=True)
+                .first()
+            )
+            if earliest:
+                Event.objects.filter(id=race.event_id).exclude(date=earliest).update(date=earliest)
+
+        return new_date
+
     def _save_result_to_db(self, result_data: Dict, race: Race, gender: str = None) -> Result:
+
         """Save a single result to database"""
         # Normalize result data based on source
         normalized_data = self._normalize_result_data(result_data, race.source)
@@ -136,6 +189,15 @@ class ScrapingService:
                 normalized_data['name'],
                 normalized_data.get('year'),
                 incoming_gender
+            )
+            # Names are not unique: a second finisher with the same name but a
+            # different bib is a different person and needs their own profile.
+            runner = self._resolve_distinct_runner_for_bib(
+                race,
+                runner,
+                normalized_data.get('bib_number', ''),
+                normalized_data.get('year'),
+                incoming_gender,
             )
 
         # Corsa includes explicit participant gender; reconcile stale runner gender on conflict.
@@ -162,18 +224,26 @@ class ScrapingService:
         if existing_by_bib is not None:
             result, result_created = existing_by_bib, False
         else:
-            result, result_created = Result.objects.get_or_create(
-                race=race,
-                runner=runner,
-                defaults={
-                    'bib_number': normalized_data.get('bib_number', ''),
-                    'club': normalized_data.get('club', ''),
-                    'finish_time': normalized_data['finish_time'],
-                    'chip_time': normalized_data.get('chip_time'),
-                    'time_behind': normalized_data.get('time_behind'),
-                    'status': normalized_data.get('status', 'finished')
-                }
-            )
+            # Reuse this runner's row only when the bibs agree or one side has
+            # none; a row holding a different bib belongs to someone else and
+            # must not be overwritten.
+            incoming_bib = normalized_data.get('bib_number', '')
+            existing_rows = Result.objects.filter(race=race, runner=runner)
+            if incoming_bib:
+                existing_rows = existing_rows.filter(bib_number__in=['', incoming_bib])
+            result = existing_rows.order_by('id').first()
+            result_created = result is None
+            if result_created:
+                result = Result.objects.create(
+                    race=race,
+                    runner=runner,
+                    bib_number=incoming_bib,
+                    club=normalized_data.get('club', ''),
+                    finish_time=normalized_data['finish_time'],
+                    chip_time=normalized_data.get('chip_time'),
+                    time_behind=normalized_data.get('time_behind'),
+                    status=normalized_data.get('status', 'finished'),
+                )
         
         # If result already existed, optionally update fields
         if not result_created:
@@ -320,6 +390,57 @@ class ScrapingService:
             if candidate.runner and self._names_equivalent(candidate.runner.name, name):
                 return candidate
         return None
+
+    def _resolve_distinct_runner_for_bib(
+        self,
+        race: Race,
+        runner: Runner,
+        bib_number: str,
+        birth_year: Optional[int],
+        gender: str = '',
+    ) -> Runner:
+        """
+        Return a runner profile that is free to hold this bib in this race.
+
+        Runner matching falls back to the name, so two different finishers
+        with the same name resolve to the same profile. If that profile
+        already holds a different bib in this race, pick another same-name
+        profile that is not in the race yet, or create one.
+        """
+        if not bib_number:
+            return runner
+
+        holds_other_bib = (
+            Result.objects.filter(race=race, runner=runner)
+            .exclude(bib_number__in=['', bib_number])
+            .exists()
+        )
+        if not holds_other_bib:
+            return runner
+
+        if birth_year:
+            # (name, birth_year) is unique, so there is no second profile to
+            # use. The caller still stores a separate result row for this bib.
+            return runner
+
+        for candidate in Runner.objects.filter(name=runner.name).exclude(id=runner.id).order_by('id'):
+            candidate = candidate.get_canonical_runner()
+            if candidate.id == runner.id:
+                continue
+            if not Result.objects.filter(race=race, runner=candidate).exists():
+                return candidate
+
+        new_runner = Runner.objects.create(
+            name=runner.name,
+            birth_year=None,
+            nationality='ISL',
+            gender=gender,
+        )
+        logger.info(
+            "Created separate runner for same-name participant: %s (race_id=%s bib=%s)",
+            new_runner, race.id, bib_number,
+        )
+        return new_runner
 
     def _get_or_create_runner(self, name: str, birth_year: Optional[int], gender: str = '') -> Runner:
         """Get or create a runner by name and birth year"""
@@ -658,7 +779,7 @@ class ScrapingService:
         
         # Check if this is a complex event page by looking for race links
         try:
-            response = requests.get(url, timeout=10)
+            response = throttled_get(url, timeout=10)
             if response.status_code == 200:
                 soup = BeautifulSoup(response.content, 'lxml')
                 
@@ -733,7 +854,9 @@ class ScrapingService:
                     with transaction.atomic():
                         if existing_event:
                             # Update existing event
-                            existing_event.date = event_info['date']
+                            # Keep the stored date: the discovered one is only an
+                            # estimate and may already have been replaced by the
+                            # real date from a results page.
                             existing_event.status = 'discovered'  # Reset status to allow reprocessing
                             existing_event.save()
                             event = existing_event
@@ -748,7 +871,9 @@ class ScrapingService:
                         # Create/update race records for each race category in this event
                         for race_info in event_info['races']:
                             try:
-                                self._create_or_update_corsa_race(event, race_info, overwrite)
+                                # Savepoint: one bad race must not abort the event.
+                                with transaction.atomic():
+                                    self._create_or_update_corsa_race(event, race_info, overwrite)
                             except Exception as e:
                                 logger.error(f"Error creating race '{race_info['name']}' for event '{event.name}': {str(e)}")
                                 result['errors'] += 1
@@ -865,7 +990,9 @@ class ScrapingService:
         if existing_race:
             # Update existing race
             for key, value in race_data.items():
-                if key != 'event':  # Don't update the event field
+                # Keep the event link, and the date: event.date is an estimate
+                # until a results page supplies the real one.
+                if key not in ('event', 'date'):
                     setattr(existing_race, key, value)
             existing_race.save()
             self._update_event_discipline_from_races(event)
@@ -914,11 +1041,10 @@ class ScrapingService:
                 try:
                     logger.info(f"Processing event: {event.name} ({event.url})")
                     
-                    # Update event status to indicate processing has started
-                    event.status = 'processing'
-                    event.last_processed = timezone.now()
-                    event.save()
-                    
+                    # The event stays 'discovered' until it finishes. Marking it
+                    # in-progress here left it stuck whenever the run was
+                    # killed mid-event (e.g. the cron timeout), because only
+                    # 'discovered' events are picked up again.
                     races_created_count = 0
                     races_updated_count = 0
                     
@@ -943,7 +1069,9 @@ class ScrapingService:
                         with transaction.atomic():
                             for race_data in races_data:
                                 try:
-                                    race, created = self._create_race_from_event_data(race_data, event)
+                                    # Savepoint: one bad race must not abort the event.
+                                    with transaction.atomic():
+                                        race, created = self._create_race_from_event_data(race_data, event)
                                     if created:
                                         races_created_count += 1
                                         logger.debug(f"Created race: {race.name}")
@@ -956,8 +1084,10 @@ class ScrapingService:
                     
                     # Update event status to processed
                     event.status = 'processed'
+                    event.processing_error = ''
+                    event.last_processed = timezone.now()
                     event.save()
-                    
+
                     result['processed'] += 1
                     result['races_created'] += races_created_count
                     result['races_updated'] += races_updated_count
@@ -970,6 +1100,7 @@ class ScrapingService:
                     # Mark event as error and continue with next event
                     event.status = 'error'
                     event.processing_error = str(e)
+                    event.last_processed = timezone.now()
                     event.save()
                     result['errors'] += 1
                     logger.error(f"Error processing event '{event.name}': {str(e)}")

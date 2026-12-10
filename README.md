@@ -55,25 +55,9 @@ docker-compose exec web python manage.py createsuperuser
 The API will be available at http://localhost:8002/api/
 The admin interface will be available at http://localhost:8002/admin/
 
-## Deploy on Render (Git-based)
-
-This repository includes a Render Blueprint file at `render.yaml` for:
-- Django API service (`hlaupatimar-api`)
-- Static React frontend (`hlaupatimar-frontend`)
-- Managed PostgreSQL database (`hlaupatimar-db`)
-
-### Steps
-
-1. Push this repository to GitHub.
-2. In Render, create a new **Blueprint** and select this repo.
-3. Render will provision services from `render.yaml`.
-4. Use `main` as your deploy branch.
-
-After setup, every push to the connected branch triggers a deploy.
-
 ## Deploy on Ubuntu Server (Docker Compose)
 
-This repository also includes a server-oriented stack:
+This repository includes a server-oriented stack:
 - `docker-compose.server.yml`
 - `frontend/Dockerfile.prod`
 - `frontend/nginx.prod.conf`
@@ -103,22 +87,26 @@ Optional push before deploy:
 
 ## API Endpoints
 
+The public API is read-only, apart from submitting correction suggestions.
+Race data is created and edited through ingestion commands and the Django admin.
+
 ### Races
 - `GET /api/races/` - List all races (with filtering)
-- `POST /api/races/` - Create a new race
-- `GET /api/races/{id}` - Get a specific race
-- `PUT /api/races/{id}` - Update a race
-- `DELETE /api/races/{id}` - Delete a race
+- `GET /api/races/browse` - Paginated race list with sorting
 - `GET /api/races/search?q=query` - Search races
+- `GET /api/races/events/latest` - Latest events
+- `GET /api/races/{id}` - Get a specific race
+- `GET /api/races/{id}/event-races` - Other races in the same event
+- `GET /api/races/{id}/series-races` - Other editions of the same race
+- `POST /api/races/{id}/correction-suggestions` - Suggest a correction
 
 ### Results
-- `GET /api/races/{race_id}/results` - List results for a race
-- `POST /api/races/{race_id}/results` - Create a new result
-- `GET /api/races/results/{result_id}` - Get a specific result
+- `GET /api/races/{id}/results-table` - Results for a race, with splits
+- `GET /api/races/{id}/stats` - Statistics for a race
 
-### Splits
-- `GET /api/races/results/{result_id}/splits` - List splits for a result
-- `POST /api/races/results/{result_id}/splits` - Create a new split
+### Runners
+- `GET /api/races/runners/search?q=query` - Search runners
+- `GET /api/races/runners/{runner_id}` - Runner profile and race history
 
 ## API Documentation
 

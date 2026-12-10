@@ -2,6 +2,7 @@ import os
 import importlib.util
 from pathlib import Path
 from decouple import config
+from django.core.exceptions import ImproperlyConfigured
 import dj_database_url
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -13,11 +14,19 @@ SECRET_KEY = config('SECRET_KEY', default='django-insecure-your-secret-key-here-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', default=False, cast=bool)
 
+# The built-in key is public (it is in the repository). Refuse to start with
+# it, or any other placeholder key, unless this is a debug environment.
+if not DEBUG and SECRET_KEY.startswith('django-insecure-'):
+    raise ImproperlyConfigured(
+        'SECRET_KEY is not set. Set the SECRET_KEY environment variable to a long '
+        'random value (or set DEBUG=1 for local development).'
+    )
+
 ALLOWED_HOSTS = [
     host.strip()
     for host in config(
         'ALLOWED_HOSTS',
-        default='localhost,127.0.0.1,0.0.0.0,web,.onrender.com'
+        default='localhost,127.0.0.1,0.0.0.0,web'
     ).split(',')
     if host.strip()
 ]
@@ -137,7 +146,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
     regex.strip()
     for regex in config(
         'CORS_ALLOWED_ORIGIN_REGEXES',
-        default=r'^https://.*\.onrender\.com$'
+        default=''
     ).split(',')
     if regex.strip()
 ]
@@ -145,8 +154,23 @@ CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in config(
         'CSRF_TRUSTED_ORIGINS',
-        default='https://*.onrender.com,http://localhost:3000,http://127.0.0.1:3000'
+        default='http://localhost:3000,http://127.0.0.1:3000'
     ).split(',')
     if origin.strip()
 ]
+# Minimum gap, in seconds, between scraping requests to the same source site.
+# 0 disables the limit.
+SCRAPE_MIN_INTERVAL_SECONDS = config('SCRAPE_MIN_INTERVAL_SECONDS', default=1.0, cast=float)
+
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Turn on once the site is served over HTTPS. Secure cookies are not sent over
+# plain HTTP, so enabling this on an HTTP-only deployment breaks admin login.
+HTTPS_ONLY = config('HTTPS_ONLY', default=False, cast=bool)
+if HTTPS_ONLY:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=2592000, cast=int)
+    # Off by default: the proxy in front usually redirects already, and a
+    # redirect here would also catch plain-HTTP health checks.
+    SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=False, cast=bool)

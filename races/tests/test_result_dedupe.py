@@ -85,6 +85,70 @@ class ResultDedupeTests(TestCase):
         self.assertEqual(Runner.objects.filter(name='Tereza Carbolova').count(), 1)
         self.assertEqual(runner.birth_year, 1995)
 
+    def test_same_name_finishers_with_different_bibs_stay_separate(self):
+        self.service._save_result_to_db(corsa_result('Anna Jónsdóttir', '101', 3000, gender='female'), self.race)
+        self.service._save_result_to_db(corsa_result('Anna Jónsdóttir', '202', 3600, gender='female'), self.race)
+
+        results = {r.bib_number: r for r in Result.objects.filter(race=self.race)}
+        self.assertEqual(set(results), {'101', '202'})
+        self.assertEqual(results['101'].finish_time.total_seconds(), 3000)
+        self.assertEqual(results['202'].finish_time.total_seconds(), 3600)
+        self.assertNotEqual(results['101'].runner_id, results['202'].runner_id)
+
+    def test_same_name_finishers_survive_rescrape_unchanged(self):
+        payloads = [
+            corsa_result('Anna Jónsdóttir', '101', 3000, gender='female'),
+            corsa_result('Anna Jónsdóttir', '202', 3600, gender='female'),
+        ]
+        for payload in payloads:
+            self.service._save_result_to_db(payload, self.race)
+        before = {
+            r.bib_number: (r.id, r.runner_id, r.finish_time)
+            for r in Result.objects.filter(race=self.race)
+        }
+
+        for payload in reversed(payloads):
+            self.service._save_result_to_db(payload, self.race)
+
+        after = {
+            r.bib_number: (r.id, r.runner_id, r.finish_time)
+            for r in Result.objects.filter(race=self.race)
+        }
+        self.assertEqual(after, before)
+        self.assertEqual(Runner.objects.filter(name='Anna Jónsdóttir').count(), 2)
+
+    def test_second_same_name_finisher_reuses_free_profile(self):
+        # A same-name profile from another race is reused before creating a third.
+        other = Runner.objects.create(name='Anna Jónsdóttir', birth_year=1980, gender='F', nationality='ISL')
+        self.service._save_result_to_db(corsa_result('Anna Jónsdóttir', '101', 3000, gender='female'), self.race)
+        self.service._save_result_to_db(corsa_result('Anna Jónsdóttir', '202', 3600, gender='female'), self.race)
+
+        runner_ids = set(Result.objects.filter(race=self.race).values_list('runner_id', flat=True))
+        self.assertEqual(len(runner_ids), 2)
+        self.assertIn(other.id, runner_ids)
+        self.assertEqual(Runner.objects.filter(name='Anna Jónsdóttir').count(), 2)
+
+    def test_same_name_and_birth_year_with_different_bibs_keeps_both_results(self):
+        self.service._save_result_to_db(
+            corsa_result('Jón Jónsson', '11', 2400, birthyear=1990), self.race
+        )
+        self.service._save_result_to_db(
+            corsa_result('Jón Jónsson', '22', 2700, birthyear=1990), self.race
+        )
+
+        times = sorted(
+            r.finish_time.total_seconds() for r in Result.objects.filter(race=self.race)
+        )
+        self.assertEqual(times, [2400, 2700])
+
+    def test_result_without_bib_still_updates_existing_row(self):
+        self.service._save_result_to_db(corsa_result('Bibless Runner', '', 3000), self.race)
+        self.service._save_result_to_db(corsa_result('Bibless Runner', '77', 2990), self.race)
+
+        result = Result.objects.get(race=self.race)
+        self.assertEqual(result.bib_number, '77')
+        self.assertEqual(result.finish_time.total_seconds(), 2990)
+
     def test_dedupe_command_keeps_oldest_result_and_prunes_orphan_runner(self):
         old_runner = Runner.objects.create(name='Einar Ragnarsson', gender='M', nationality='ISL')
         new_runner = Runner.objects.create(

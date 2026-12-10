@@ -31,19 +31,14 @@
 
 #### Core Race Management
 - `GET /api/races/` - List all races
-- `POST /api/races/` - Create new race
 - `GET /api/races/{id}` - Get specific race
-- `PUT /api/races/{id}` - Update race
-- `DELETE /api/races/{id}` - Delete race
 - `GET /api/races/search?q=term` - Search races
 
-#### Scraping Operations
-- `POST /api/races/scrape` - **Main scraping endpoint**
-- `GET /api/races/scrape/supported-types` - List supported race types
+The create, update, delete and `POST /api/races/scrape` endpoints were removed
+because they were unauthenticated. Scraping runs through management commands.
 
-#### Results & Splits (Foundation for future)
-- `GET/POST /api/races/{id}/results` - Race results
-- `GET/POST /api/races/results/{id}/splits` - Split times
+#### Scraping Operations
+- `GET /api/races/scrape/supported-types` - List supported race types
 
 ### 🛠️ Command Line Interface
 - `python manage.py timataka_scrape_file --file <html_file> [--save] [--output <json_file>]`
@@ -73,34 +68,6 @@
   "distance_km": 37.0,
   "location": "Mosfellsbær",
   "organizer": "Tímataka"
-}
-```
-
-## 🚀 API Usage Examples
-
-### Scrape HTML Content
-```bash
-curl -X POST http://localhost:8002/api/races/scrape \
-  -H "Content-Type: application/json" \
-  -d '{
-    "html_content": "<html>...</html>",
-    "source_url": "https://timataka.net/example",
-    "save_to_db": true,
-    "overwrite_existing": false
-  }'
-```
-
-### Response Format
-```json
-{
-  "success": true,
-  "message": "Scraped 4 races, saved 0, updated 4, skipped 0, errors 0",
-  "scraped": 4,
-  "saved": 0,
-  "updated": 4,
-  "skipped": 0,
-  "errors": 0,
-  "races": [...]
 }
 ```
 
