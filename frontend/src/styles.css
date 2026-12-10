@@ -669,6 +669,15 @@ button:disabled {
   align-items: end;
 }
 
+.home-search-form-race {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.home-search-tabs {
+  display: inline-flex;
+  margin-bottom: 18px;
+}
+
 .home-search-form .btn-primary {
   padding: 12px 26px;
 }
@@ -701,13 +710,6 @@ button:disabled {
 
 .latest-list .gt-row:last-child {
   border-bottom: 1px solid var(--border);
-}
-
-.race-search-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-  margin-top: 14px;
 }
 
 .event-card-list {
@@ -1413,10 +1415,6 @@ body.modal-open {
   .stat-cluster {
     gap: 24px;
     flex-wrap: wrap;
-  }
-
-  .race-search-form {
-    grid-template-columns: 1fr;
   }
 
   .pagination-row {
