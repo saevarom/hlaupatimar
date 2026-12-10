@@ -1,6 +1,6 @@
 from ninja import Router
 from django.shortcuts import get_object_or_404
-from django.db.models import Q, Count, Case, When, Exists, IntegerField, OuterRef, Subquery, DurationField
+from django.db.models import Aggregate, Q, Count, Case, F, Min, When, Exists, IntegerField, OuterRef, Subquery, DurationField
 from django.http import Http404
 from django.http import JsonResponse
 from django.core.exceptions import ValidationError
@@ -23,7 +23,8 @@ router = Router()
 
 
 def _public_races():
-    return Race.public.all()
+    # cached_html holds whole scraped pages; no read endpoint needs it.
+    return Race.public.defer("cached_html")
 
 
 def _public_events():
@@ -139,6 +140,14 @@ def _get_profile_race_counts(runners: List[Runner]) -> Dict[int, int]:
         canonical_id: len(race_ids)
         for canonical_id, race_ids in race_ids_by_canonical.items()
     }
+
+
+class _MedianDuration(Aggregate):
+    """Median of a duration column (PostgreSQL PERCENTILE_CONT, linear interpolation)."""
+
+    function = "PERCENTILE_CONT"
+    template = "%(function)s(0.5) WITHIN GROUP (ORDER BY %(expressions)s)"
+    output_field = DurationField()
 
 
 def _with_winning_time(queryset):
@@ -387,7 +396,15 @@ def _build_race_speed_data(
         return {}
 
     peer_races = list(
-        _public_races().filter(date__lte=today).only(
+        _public_races()
+        .filter(
+            date__lte=today,
+            discipline="running",
+            race_type__in=sorted({race.race_type for race in requested_races}),
+            surface_type__in=["road", "mixed"],
+        )
+        .order_by()
+        .only(
             "id",
             "discipline",
             "race_type",
@@ -417,34 +434,42 @@ def _build_race_speed_data(
     if normalized_gender in {"F", "M"}:
         results_queryset = results_queryset.filter(runner__gender=normalized_gender)
 
-    seconds_by_race_id: Dict[int, List[float]] = defaultdict(list)
-    for race_id, finish_time in results_queryset.values_list("race_id", "finish_time").order_by("race_id", "finish_time"):
-        seconds_by_race_id[int(race_id)].append(float(finish_time.total_seconds()))
+    # Aggregate per race in the database instead of loading every finish time.
+    stats_by_race_id: Dict[int, Dict[str, object]] = {
+        int(row["race_id"]): row
+        for row in results_queryset.order_by()
+        .values("race_id")
+        .annotate(
+            finishers=Count("id"),
+            winner=Min("finish_time"),
+            median=_MedianDuration("finish_time"),
+        )
+        .filter(finishers__gte=minimum_finishers)
+    }
 
     cohort_rows: Dict[str, List[Dict[str, object]]] = defaultdict(list)
     race_stats: Dict[int, Dict[str, object]] = {}
     peer_race_by_id = {int(race.id): race for race in peer_races}
 
     for peer_race_id in peer_race_ids:
-        sorted_seconds = seconds_by_race_id.get(peer_race_id, [])
-        if len(sorted_seconds) < minimum_finishers:
+        stats = stats_by_race_id.get(peer_race_id)
+        if not stats or stats["winner"] is None or stats["median"] is None:
             continue
 
-        median_seconds = _percentile_seconds(sorted_seconds, 0.50)
-        if median_seconds is None:
-            continue
+        winner_seconds = float(stats["winner"].total_seconds())
+        median_seconds = float(stats["median"].total_seconds())
         if not _is_plausible_race_performance(
             peer_race_by_id[peer_race_id],
-            winner_seconds=sorted_seconds[0],
+            winner_seconds=winner_seconds,
             median_seconds=median_seconds,
         ):
             continue
 
         row = {
             "race_id": peer_race_id,
-            "winner_seconds": sorted_seconds[0],
+            "winner_seconds": winner_seconds,
             "median_seconds": median_seconds,
-            "finishers": len(sorted_seconds),
+            "finishers": int(stats["finishers"]),
             "cohort_key": peer_cohort_by_race_id[peer_race_id],
         }
         race_stats[peer_race_id] = row
@@ -500,8 +525,12 @@ def _build_race_speed_data(
     return speed_data
 
 
-def _attach_race_speed_fields(race_items: List[Race]) -> List[Race]:
-    speed_data_by_race_id = _build_race_speed_data(race_items)
+def _attach_race_speed_fields(
+    race_items: List[Race],
+    speed_data_by_race_id: Optional[Dict[int, Dict[str, object]]] = None,
+) -> List[Race]:
+    if speed_data_by_race_id is None:
+        speed_data_by_race_id = _build_race_speed_data(race_items)
     for race in race_items:
         race.median_finish_time = None
         race.finisher_count = None
@@ -524,57 +553,75 @@ def _attach_race_speed_fields(race_items: List[Race]) -> List[Race]:
     return race_items
 
 
-def _winning_time_seconds(value: Optional[timedelta]) -> Optional[float]:
-    if value is None:
-        return None
-    return float(value.total_seconds())
+_SPEED_ORDERINGS = {"speed_fastest", "speed_slowest"}
+
+_SPEED_INPUT_FIELDS = ("id", "date", "discipline", "race_type", "surface_type", "distance_km")
 
 
-def _sort_race_items(race_items: List[Race], order_by: str) -> List[Race]:
+def _race_db_ordering(order_by: str):
     if order_by == "date_asc":
-        race_items.sort(key=lambda race: (race.date, race.id))
-    elif order_by == "speed_fastest":
-        race_items.sort(
-            key=lambda race: (
-                race.speed_index is None,
-                race.speed_index if race.speed_index is not None else float("inf"),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "speed_slowest":
-        race_items.sort(
-            key=lambda race: (
-                race.speed_index is None,
-                -(race.speed_index if race.speed_index is not None else 0.0),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "winning_fastest":
-        race_items.sort(
-            key=lambda race: (
-                race.winning_time is None,
-                _winning_time_seconds(race.winning_time)
-                if race.winning_time is not None
-                else float("inf"),
-                race.date,
-                race.id,
-            )
-        )
-    elif order_by == "winning_slowest":
-        race_items.sort(
-            key=lambda race: (
-                race.winning_time is None,
-                -(_winning_time_seconds(race.winning_time) or 0.0),
-                race.date,
-                race.id,
-            )
-        )
-    else:
-        race_items.sort(key=lambda race: (race.date, race.id), reverse=True)
+        return ["date", "id"]
+    if order_by == "winning_fastest":
+        return [F("winning_time").asc(nulls_last=True), "date", "id"]
+    if order_by == "winning_slowest":
+        return [F("winning_time").desc(nulls_last=True), "date", "id"]
+    return ["-date", "-id"]
 
-    return race_items
+
+def _paginate_races(
+    queryset,
+    order_by: str,
+    require_speed_index: bool,
+    offset: int,
+    limit: int,
+):
+    """
+    Return (page_items, total) for a filtered race queryset.
+
+    Date and winning-time orderings are sorted and sliced in the database, so
+    only the requested page is loaded. The speed index is derived from cohort
+    statistics and cannot be expressed in SQL; when it is needed for sorting or
+    filtering, only the few columns it depends on are loaded for the full set,
+    and full rows are fetched for the page alone.
+    """
+    speed_data = None
+
+    if require_speed_index or order_by in _SPEED_ORDERINGS:
+        light_races = list(queryset.order_by().only(*_SPEED_INPUT_FIELDS))
+        speed_data = _build_race_speed_data(light_races)
+
+        def speed_index_of(race):
+            return (speed_data.get(int(race.id)) or {}).get("speed_index")
+
+        if require_speed_index:
+            light_races = [race for race in light_races if speed_index_of(race) is not None]
+
+        if order_by in _SPEED_ORDERINGS:
+            sign = 1.0 if order_by == "speed_fastest" else -1.0
+            light_races.sort(
+                key=lambda race: (
+                    speed_index_of(race) is None,
+                    sign * (speed_index_of(race) or 0.0),
+                    race.date,
+                    race.id,
+                )
+            )
+            total = len(light_races)
+            page_ids = [int(race.id) for race in light_races[offset:offset + limit]]
+            by_id = {
+                int(race.id): race
+                for race in _with_winning_time(queryset.filter(id__in=page_ids))
+            }
+            items = [by_id[race_id] for race_id in page_ids if race_id in by_id]
+            return _attach_race_speed_fields(items, speed_data), total
+
+        queryset = queryset.filter(id__in=[int(race.id) for race in light_races])
+
+    total = queryset.count()
+    items = list(
+        _with_winning_time(queryset).order_by(*_race_db_ordering(order_by))[offset:offset + limit]
+    )
+    return _attach_race_speed_fields(items, speed_data), total
 
 
 def _build_series_comparison(
@@ -717,19 +764,8 @@ def search_races(
     if surface_type:
         queryset = queryset.filter(surface_type=surface_type)
 
-    race_items = list(
-        _with_winning_time(queryset)
-    )
-    _attach_race_speed_fields(race_items)
-
-    if require_speed_index:
-        race_items = [
-            race for race in race_items
-            if race.speed_index is not None
-        ]
-
-    _sort_race_items(race_items, order_by)
-    return race_items[:safe_limit]
+    items, _total = _paginate_races(queryset, order_by, require_speed_index, 0, safe_limit)
+    return items
 
 
 @router.get("/events/latest", response=List[EventSummarySchema])
@@ -876,18 +912,9 @@ def browse_races(
     if surface_type:
         queryset = queryset.filter(surface_type=surface_type)
 
-    race_items = list(_with_winning_time(queryset))
-    _attach_race_speed_fields(race_items)
-    if require_speed_index:
-        race_items = [
-            race for race in race_items
-            if race.speed_index is not None
-        ]
-
-    _sort_race_items(race_items, order_by)
-    total = len(race_items)
-
-    items = race_items[safe_offset:safe_offset + safe_limit]
+    items, total = _paginate_races(
+        queryset, order_by, require_speed_index, safe_offset, safe_limit
+    )
 
     return PaginatedRaceListSchema(
         items=items,
