@@ -68,6 +68,7 @@ class ScrapingService:
             if race.source == 'corsa.is':
                 # For Corsa, extract results from HTML
                 results_list = scraper._extract_results_from_html(html_content, race.results_url or race.source_url)
+                self.update_corsa_race_date_from_html(race, html_content)
                 results_data = {
                     'results_count': len(results_list),
                     'results': results_list
@@ -119,7 +120,54 @@ class ScrapingService:
             logger.error(f"Unexpected error in results scraping: {str(e)}")
             raise TimatakaScrapingError(f"Service error: {str(e)}")
     
+    def update_corsa_race_date_from_html(self, race: Race, html_content: str):
+        """
+        Replace an estimated corsa race date with what the results page shows.
+
+        corsa.is lists events without dates, so discovery stores an estimate.
+        Older results pages embed the real start date, which is used as is.
+        Newer ones only say when the results were generated; a stored date
+        later than that is provably wrong and is pulled back to it.
+
+        Returns the new date when the race was changed, otherwise None.
+        """
+        if race.source != 'corsa.is' or not html_content:
+            return None
+
+        scraper = self.corsa_scraper
+        new_date = scraper.extract_race_date_from_html(
+            html_content, race.results_url or race.source_url or ''
+        )
+        if new_date is None:
+            generated_date = scraper.extract_results_generated_date(html_content)
+            if generated_date is not None and race.date and race.date > generated_date:
+                new_date = generated_date
+
+        if new_date is None or new_date == race.date:
+            return None
+
+        logger.info(
+            "Corrected corsa race date: race_id=%s %s -> %s", race.id, race.date, new_date
+        )
+        # update() rather than save(): only the date changes, and save() would
+        # re-run discipline, surface and distance inference.
+        Race.objects.filter(id=race.id).update(date=new_date)
+        race.date = new_date
+
+        if race.event_id:
+            earliest = (
+                Race.objects.filter(event_id=race.event_id)
+                .order_by('date')
+                .values_list('date', flat=True)
+                .first()
+            )
+            if earliest:
+                Event.objects.filter(id=race.event_id).exclude(date=earliest).update(date=earliest)
+
+        return new_date
+
     def _save_result_to_db(self, result_data: Dict, race: Race, gender: str = None) -> Result:
+
         """Save a single result to database"""
         # Normalize result data based on source
         normalized_data = self._normalize_result_data(result_data, race.source)
@@ -805,7 +853,9 @@ class ScrapingService:
                     with transaction.atomic():
                         if existing_event:
                             # Update existing event
-                            existing_event.date = event_info['date']
+                            # Keep the stored date: the discovered one is only an
+                            # estimate and may already have been replaced by the
+                            # real date from a results page.
                             existing_event.status = 'discovered'  # Reset status to allow reprocessing
                             existing_event.save()
                             event = existing_event
@@ -939,7 +989,9 @@ class ScrapingService:
         if existing_race:
             # Update existing race
             for key, value in race_data.items():
-                if key != 'event':  # Don't update the event field
+                # Keep the event link, and the date: event.date is an estimate
+                # until a results page supplies the real one.
+                if key not in ('event', 'date'):
                     setattr(existing_race, key, value)
             existing_race.save()
             self._update_event_discipline_from_races(event)

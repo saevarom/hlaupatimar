@@ -3,7 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from typing import List, Dict, Optional, Tuple
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
@@ -13,6 +13,9 @@ import logging
 import json
 
 logger = logging.getLogger(__name__)
+
+# Iceland is on UTC all year, so UTC dates are local race dates.
+ICELAND_TZ = dt_timezone.utc
 
 
 class CorsaScrapingError(Exception):
@@ -463,7 +466,68 @@ class CorsaScraper:
         
         return None
 
+    def extract_race_date_from_html(self, html_content: str, results_url: str = "") -> Optional[date]:
+        """
+        Return the real race date embedded in a results page, if present.
+
+        Pages in the www.corsa.is format embed the race category with its
+        start time in epoch milliseconds, e.g.
+        {"__typename":"Category","id":236,"name":"55K","dateFrom":1689408000000}.
+        Returns None when the page carries no such date.
+        """
+        if not html_content or 'dateFrom' not in html_content:
+            return None
+
+        normalized = html_content.replace('\\"', '"')
+        dates_by_category = {}
+        for category_id, epoch_ms in re.findall(
+            r'"__typename":"Category","id":(\d+)[^{}]*?"dateFrom":(\d{10,14})\b',
+            normalized,
+        ):
+            try:
+                start = datetime.fromtimestamp(int(epoch_ms) / 1000, tz=ICELAND_TZ)
+            except (ValueError, OverflowError, OSError):
+                continue
+            if 2000 <= start.year <= timezone.localdate().year + 1:
+                dates_by_category[category_id] = start.date()
+
+        if not dates_by_category:
+            return None
+
+        category_match = re.search(r'/(\d+)(?:/[a-z]+)?/?$', (results_url or '').split('?')[0])
+        if category_match and category_match.group(1) in dates_by_category:
+            return dates_by_category[category_match.group(1)]
+
+        # No category id to match on: only trust the page if it is unambiguous.
+        distinct_dates = set(dates_by_category.values())
+        if len(distinct_dates) == 1:
+            return distinct_dates.pop()
+        return None
+
+    def extract_results_generated_date(self, html_content: str) -> Optional[date]:
+        """
+        Return the date the embedded results were generated, if present.
+
+        results.corsa.is pages carry no race date, only a "generatedAt"
+        timestamp. Results cannot exist before the race, so this is the latest
+        the race can have taken place, not the race date itself.
+        """
+        if not html_content or 'generatedAt' not in html_content:
+            return None
+
+        normalized = html_content.replace('\\"', '"')
+        generated = []
+        for stamp in re.findall(r'"generatedAt":"\$D(\d{4}-\d{2}-\d{2}T[\d:.]+Z)"', normalized):
+            try:
+                generated.append(
+                    datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(ICELAND_TZ).date()
+                )
+            except ValueError:
+                continue
+        return min(generated) if generated else None
+
     def normalize_race_results_url(self, url: str) -> str:
+
         """
         Normalize a corsa race URL to the page that actually embeds results.
 
