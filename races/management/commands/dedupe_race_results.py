@@ -21,6 +21,10 @@ row is the one that matches the source today, so the older row is dropped:
 - a changed bib: the same runner twice in a race under different bibs with
   the same finish time.
 
+A bib only counts as an identity when it can be one. Placeholder bibs
+('0' on every row of a race timed without bibs) and bibs shared by three or
+more rows of a race (teams) are skipped by every rule.
+
 These two rules only compare rows saved by different scrapes. Two such rows
 from one scrape mean the source itself lists the participant twice, and that
 is left as the source has it.
@@ -84,6 +88,15 @@ class Command(BaseCommand):
                 .select_related('runner')
                 .order_by('created_at', 'id')
             )
+            bib_counts = {}
+            for result in results:
+                bib_counts[result.bib_number] = bib_counts.get(result.bib_number, 0) + 1
+            results = [
+                result for result in results
+                if not ScrapingService.is_placeholder_bib(result.bib_number)
+                and bib_counts[result.bib_number] < self.SHARED_BIB_ROWS
+            ]
+
             groups = {}
             for result in results:
                 # A deleted instance loses its pk; keep the id for bookkeeping.
@@ -133,6 +146,9 @@ class Command(BaseCommand):
             f"{'Would delete' if dry_run else 'Deleted'} {total_deleted_results} duplicate results "
             f"and {total_deleted_runners} orphaned runner profiles."
         )
+
+    # A bib on this many rows of one race is a team or placeholder number.
+    SHARED_BIB_ROWS = 3
 
     # Rows saved this close together came from the same scrape.
     SAME_SCRAPE_WINDOW = timedelta(minutes=5)

@@ -286,3 +286,23 @@ class ResultDedupeTests(TestCase):
         self._dedupe()
 
         self.assertEqual(Result.objects.filter(race=self.race).count(), 4)
+
+    def test_placeholder_bib_is_not_an_identity(self):
+        self._row('Guðmundur Sæmundsson', '0', '0:20:52', 1985, days_ago=1)
+        self._row('Guðmundur Sæmundsson', '0', '0:25:40', 1993)
+        self._row('Arnar Petursson', '0', '0:15:28', 1991, days_ago=1)
+        self._row('Arnar Pétursson', '0', '0:15:28', 1991)
+
+        output = self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 4)
+        self.assertIn('Deleted 0 duplicate results', output)
+
+    def test_bib_shared_by_a_team_is_not_an_identity(self):
+        self._row('Jón Jónsson', '7', '1:10:00', 1980, days_ago=1)
+        self._row('Jón Jónsson', '7', '1:10:00', 1975)
+        self._row('Anna Jónsdóttir', '7', '1:10:00', 1982)
+
+        self._dedupe()
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 3)
