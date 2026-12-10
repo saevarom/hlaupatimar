@@ -342,3 +342,28 @@ class RaceSearchApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(any("cached_html" in query["sql"] for query in queries))
+
+    def test_negative_limit_and_offset_do_not_error(self):
+        race = self._create_cohort("Clamp", [40])[0]
+        bad = {"limit": -5, "offset": -3}
+
+        list_response = self.client.get("/api/races/", bad)
+        table_response = self.client.get(f"/api/races/{race.id}/results-table", bad)
+        runner_response = self.client.get("/api/races/runners/search", {"q": "Clamp", **bad})
+
+        self.assertEqual(list_response.status_code, 200)
+        self.assertEqual(len(list_response.json()), 1)
+        self.assertEqual(table_response.status_code, 200)
+        self.assertEqual(len(table_response.json()), 1)
+        self.assertEqual(table_response.json()[0]["position"], 1)
+        self.assertEqual(runner_response.status_code, 200)
+        self.assertEqual(len(runner_response.json()), 1)
+
+    def test_list_races_caps_limit(self):
+        for index in range(105):
+            self._create_plain_race(f"Cap {index}", date(2024, 1, 1) + timedelta(days=index))
+
+        response = self.client.get("/api/races/", {"limit": 100000})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 100)

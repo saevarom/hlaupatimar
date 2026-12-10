@@ -871,6 +871,8 @@ def list_races(
     if latest_first:
         queryset = queryset.order_by("-date", "-id")
     
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     return queryset[offset:offset + limit]
 
 
@@ -1016,7 +1018,8 @@ def search_runners(
     - offset: Number of results to skip (for pagination)
     """
     # Limit the maximum number of results
-    limit = min(limit, 100)
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     
     alias_stable_subquery = RunnerAlias.objects.filter(is_active=True).values_list("alias_stable_id", flat=True)
     alias_runner_id_subquery = RunnerAlias.objects.filter(
@@ -1375,6 +1378,8 @@ def list_race_results_table(
     if status:
         queryset = queryset.filter(status=status)
 
+    limit = max(1, min(limit, 1000))
+    offset = max(0, offset)
     page_results = list(queryset[offset:offset + limit])
     runner_ids = [result.runner_id for result in page_results if result.runner_id]
     alias_map = {
