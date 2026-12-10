@@ -93,3 +93,61 @@ class ResultRespellingTests(TestCase):
             sorted(rows.values_list("bib_number", "finish_time")),
             [("10", timedelta(minutes=20)), ("11", timedelta(minutes=25))],
         )
+
+
+class PlaceholderBibTests(TestCase):
+    """Races timed without bibs are published with '0' on every row."""
+
+    def setUp(self):
+        self.service = ScrapingService()
+        self.addCleanup(self.service.corsa_scraper.close)
+        event = Event.objects.create(
+            name="Hlaupasería", date=date(2019, 3, 6), url="https://timataka.net/hlaupaseria2019/"
+        )
+        self.race = Race.objects.create(
+            event=event, name="5 km", description="", race_type="5k", date=date(2019, 3, 6),
+            location="Hafnarfjörður", distance_km=5.0, organizer="Tímataka", source="timataka.net",
+        )
+
+    def _save(self, name, bib, time, year=None):
+        data = {"name": name, "bib": bib, "finish_time": time, "year": year}
+        return self.service._save_result_to_db(data, self.race)
+
+    def test_placeholder_bib_values(self):
+        placeholder = ScrapingService.is_placeholder_bib
+
+        for bib in ("", None, "0", "00", " 0 ", "-", "0-0"):
+            self.assertTrue(placeholder(bib), repr(bib))
+        for bib in ("1", "10", "007", "V-242", "2-1", "A"):
+            self.assertFalse(placeholder(bib), repr(bib))
+
+    def test_namesakes_in_a_race_without_bibs_keep_separate_rows(self):
+        older = self._save("Guðmundur Sæmundsson", "0", "00:20:52", 1985)
+        younger = self._save("Guðmundur Sæmundsson", "0", "00:25:40", 1993)
+
+        self.assertNotEqual(older.id, younger.id)
+        rows = Result.objects.filter(race=self.race).order_by("finish_time")
+        self.assertEqual([row.runner.birth_year for row in rows], [1985, 1993])
+        self.assertEqual([row.finish_time for row in rows], [timedelta(minutes=20, seconds=52), timedelta(minutes=25, seconds=40)])
+
+    def test_rescrape_of_a_race_without_bibs_adds_no_rows(self):
+        for _ in range(2):
+            self._save("Guðmundur Sæmundsson", "0", "00:20:52", 1985)
+            self._save("Guðmundur Sæmundsson", "0", "00:25:40", 1993)
+            self._save("Anna Jónsdóttir", "0", "00:23:00", 1990)
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 3)
+
+    def test_real_bib_replaces_a_placeholder_on_the_same_row(self):
+        first = self._save("Anna Jónsdóttir", "0", "00:23:00", 1990)
+
+        second = self._save("Anna Jónsdóttir", "417", "00:23:00", 1990)
+
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(Result.objects.get(id=first.id).bib_number, "417")
+
+    def test_a_different_name_on_the_placeholder_bib_is_not_a_respelling(self):
+        self._save("Alexander", "0", "00:21:45", 2001)
+        self._save("Alexander Einarsson Olsen", "0", "00:24:00", 2001)
+
+        self.assertEqual(Result.objects.filter(race=self.race).count(), 2)

@@ -364,10 +364,13 @@ class ScrapingService:
             # none; a row holding a different bib belongs to someone else and
             # must not be overwritten.
             incoming_bib = normalized_data.get('bib_number', '')
-            existing_rows = Result.objects.filter(race=race, runner=runner)
-            if incoming_bib:
-                existing_rows = existing_rows.filter(bib_number__in=['', incoming_bib])
-            result = existing_rows.order_by('id').first()
+            existing_rows = list(Result.objects.filter(race=race, runner=runner).order_by('id'))
+            if not self.is_placeholder_bib(incoming_bib):
+                existing_rows = [
+                    row for row in existing_rows
+                    if row.bib_number == incoming_bib or self.is_placeholder_bib(row.bib_number)
+                ]
+            result = existing_rows[0] if existing_rows else None
             result_created = result is None
             if result_created:
                 result = Result.objects.create(
@@ -385,7 +388,10 @@ class ScrapingService:
         if not result_created:
             # Refresh mutable fields so repeated scrapes can fill in partial live results.
             updated = False
-            if normalized_data.get('bib_number', '') and not result.bib_number:
+            if (
+                not self.is_placeholder_bib(normalized_data.get('bib_number', ''))
+                and self.is_placeholder_bib(result.bib_number)
+            ):
                 result.bib_number = normalized_data.get('bib_number', '')
                 updated = True
             if normalized_data.get('club', '') and not result.club:
@@ -562,6 +568,18 @@ class ScrapingService:
         return cls._normalize_runner_name(a).casefold() == cls._normalize_runner_name(b).casefold()
 
     @staticmethod
+    def is_placeholder_bib(bib_number) -> bool:
+        """
+        True when a bib does not identify a participant.
+
+        Races timed without bibs are published with an empty bib or with '0'
+        on every row (62 races on production). Such a bib says nothing about
+        who a row belongs to and must not be used to match rows.
+        """
+        digits_and_letters = re.sub(r'[^0-9a-z]', '', str(bib_number or '').casefold())
+        return digits_and_letters.strip('0') == ''
+
+    @staticmethod
     def _folded_name_tokens(name: str) -> List[str]:
         """Name tokens without case or diacritics, so 'Pétursson' equals 'Petursson'."""
         folded = (name or '').casefold()
@@ -609,7 +627,7 @@ class ScrapingService:
         self, race: Race, bib_number: str, name: str, birth_year: Optional[int] = None
     ) -> Optional[Result]:
         """Find this participant's existing result row by bib within a race."""
-        if not bib_number:
+        if self.is_placeholder_bib(bib_number):
             return None
         candidates = list(
             Result.objects.filter(race=race, bib_number=bib_number).select_related('runner').order_by('id')
@@ -629,14 +647,15 @@ class ScrapingService:
         self, race: Race, runner: Runner, bib_number: str, finish_time
     ) -> Optional[Result]:
         """Find this runner's row under another bib with the same finish time."""
-        if not bib_number or not self._has_duration(finish_time):
+        if self.is_placeholder_bib(bib_number) or not self._has_duration(finish_time):
             return None
         duration = finish_time if isinstance(finish_time, timedelta) else parse_duration(str(finish_time))
-        rows = list(
-            Result.objects.filter(race=race, runner=runner, finish_time=duration)
-            .exclude(bib_number__in=['', bib_number])
-            .order_by('id')[:2]
-        )
+        rows = [
+            row for row in Result.objects.filter(race=race, runner=runner, finish_time=duration)
+            .exclude(bib_number=bib_number)
+            .order_by('id')
+            if not self.is_placeholder_bib(row.bib_number)
+        ]
         return rows[0] if len(rows) == 1 else None
 
     def _resolve_distinct_runner_for_bib(
@@ -655,13 +674,14 @@ class ScrapingService:
         already holds a different bib in this race, pick another same-name
         profile that is not in the race yet, or create one.
         """
-        if not bib_number:
+        if self.is_placeholder_bib(bib_number):
             return runner
 
-        holds_other_bib = (
-            Result.objects.filter(race=race, runner=runner)
-            .exclude(bib_number__in=['', bib_number])
-            .exists()
+        holds_other_bib = any(
+            not self.is_placeholder_bib(other_bib)
+            for other_bib in Result.objects.filter(race=race, runner=runner)
+            .exclude(bib_number=bib_number)
+            .values_list('bib_number', flat=True)
         )
         if not holds_other_bib:
             return runner
