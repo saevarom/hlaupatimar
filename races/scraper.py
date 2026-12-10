@@ -1270,6 +1270,11 @@ class TimatakaScraper:
             
             # Extract all result rows
             results = self._extract_result_rows(results_table, headers, race_date=race_date)
+
+            # Timataka lists non-finishers (DNF/DNS/DSQ) in a separate table
+            # below the main one. Runners are moved there after the race, so
+            # they must be reported to let the importer correct stored rows.
+            results.extend(self._extract_non_finisher_rows(soup, results, race_date=race_date))
             
             return {
                 'race_id': race_id,
@@ -1369,39 +1374,98 @@ class TimatakaScraper:
             if len(cells) < len(headers):
                 continue  # Skip incomplete rows
             
-            result_data = {}
-            
-            for i, header in enumerate(headers):
-                if i < len(cells):
-                    cell_text = cells[i].get_text().strip()
-                    
-                    if header == 'rank':
-                        result_data['rank'] = self._parse_rank(cell_text)
-                    elif header == 'bib':
-                        result_data['bib'] = cell_text
-                    elif header == 'name':
-                        result_data['name'] = cell_text
-                    elif header == 'year':
-                        result_data['year'] = self._parse_year_or_age(cell_text, race_date=race_date)
-                    elif header == 'club':
-                        result_data['club'] = cell_text
-                    elif header == 'pace':
-                        result_data['pace'] = cell_text
-                    elif header == 'split':
-                        result_data['splits'] = self._parse_splits(cells[i])
-                    elif header == 'time':
-                        result_data['finish_time'] = self._parse_time(cell_text)
-                    elif header == 'behind':
-                        result_data['time_behind'] = self._parse_time_behind(cell_text)
-                    elif header == 'chiptime':
-                        result_data['chip_time'] = self._parse_time(cell_text)
-                    else:
-                        result_data[header] = cell_text
+            result_data = self._parse_result_cells(cells, headers, race_date=race_date)
             
             if result_data.get('name') and result_data.get('finish_time'):
                 results.append(result_data)
         
         return results
+
+    def _parse_result_cells(self, cells, headers: List[str], race_date: Optional[datetime] = None) -> Dict:
+        """Map one row's cells to result fields using the table headers"""
+        result_data = {}
+
+        for i, header in enumerate(headers):
+            if i < len(cells):
+                cell_text = cells[i].get_text().strip()
+
+                if header == 'rank':
+                    result_data['rank'] = self._parse_rank(cell_text)
+                elif header == 'bib':
+                    result_data['bib'] = cell_text
+                elif header == 'name':
+                    result_data['name'] = cell_text
+                elif header == 'year':
+                    result_data['year'] = self._parse_year_or_age(cell_text, race_date=race_date)
+                elif header == 'club':
+                    result_data['club'] = cell_text
+                elif header == 'pace':
+                    result_data['pace'] = cell_text
+                elif header == 'split':
+                    result_data['splits'] = self._parse_splits(cells[i])
+                elif header == 'time':
+                    result_data['finish_time'] = self._parse_time(cell_text)
+                elif header == 'behind':
+                    result_data['time_behind'] = self._parse_time_behind(cell_text)
+                elif header == 'chiptime':
+                    result_data['chip_time'] = self._parse_time(cell_text)
+                else:
+                    result_data[header] = cell_text
+
+        return result_data
+
+    # Status cell text on Timataka -> nothing else counts as a non-finisher.
+    NON_FINISHER_STATUSES = ('DNF', 'DNS', 'DSQ', 'DQ')
+
+    def _extract_non_finisher_rows(self, soup: BeautifulSoup, finishers: List[Dict],
+                                   race_date: Optional[datetime] = None) -> List[Dict]:
+        """
+        Extract non-finishers from every table on a results page.
+
+        A non-finisher row is one whose last non-empty cell is a status
+        (DNF, DNS, DSQ or DQ). Timataka puts these in a second table with the
+        columns: empty rank, BIB, Name, Year, Club, status. The rows are
+        returned with an upper-case 'status' and no finish time. Anyone
+        already present among the finishers is left alone.
+        """
+        def identity(row: Dict):
+            return (row.get('bib') or '', (row.get('name') or '').casefold())
+
+        seen = {identity(row) for row in finishers}
+        non_finishers = []
+
+        for table in soup.find_all('table'):
+            headers = self._extract_table_headers(table)
+            if 'name' not in headers:
+                continue
+            tbody = table.find('tbody')
+            if not tbody:
+                continue
+
+            for row in tbody.find_all('tr'):
+                cells = row.find_all('td')
+                cell_texts = [cell.get_text().strip() for cell in cells]
+                filled = [text for text in cell_texts if text]
+                if not filled or filled[-1].upper() not in self.NON_FINISHER_STATUSES:
+                    continue
+
+                result_data = self._parse_result_cells(cells, headers, race_date=race_date)
+                if not result_data.get('name'):
+                    continue
+                if identity(result_data) in seen:
+                    continue
+                seen.add(identity(result_data))
+
+                # The status column has no header, so it lands under 'unknown'.
+                result_data.pop('unknown', None)
+                result_data['status'] = filled[-1].upper()
+                result_data['rank'] = None
+                result_data['finish_time'] = None
+                result_data['chip_time'] = None
+                result_data['time_behind'] = None
+                non_finishers.append(result_data)
+
+        return non_finishers
     
     def _parse_rank(self, text: str) -> Optional[int]:
         """Parse rank/place number"""

@@ -1,12 +1,13 @@
 from typing import List, Dict, Optional
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 import requests
 from bs4 import BeautifulSoup
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_duration
 from .scraper import TimatakaScraper, TimatakaScrapingError
 from .corsa_scraper import CorsaScraper, CorsaScrapingError
 from .throttle import throttled_get
@@ -261,6 +262,21 @@ class ScrapingService:
             if normalized_data.get('status') and result.status != normalized_data.get('status'):
                 result.status = normalized_data.get('status')
                 updated = True
+            # A runner the source reclassifies as a non-finisher (e.g. scraped
+            # live with a time, later moved to DNF) loses the stale times: the
+            # row keeps its identity but is stored like any other non-finisher,
+            # with a zero finish time and no chip time. The check is on the
+            # parsed duration because a zero timedelta is falsy and would be
+            # skipped by the finish_time refresh above.
+            if normalized_data.get('status') in {'dnf', 'dns', 'dq'} and not self._has_duration(
+                normalized_data.get('finish_time')
+            ):
+                if result.finish_time != timedelta(0):
+                    result.finish_time = timedelta(0)
+                    updated = True
+                if result.chip_time is not None and not normalized_data.get('chip_time'):
+                    result.chip_time = None
+                    updated = True
             if normalized_data.get('chip_time') and result.chip_time != normalized_data.get('chip_time'):
                 result.chip_time = normalized_data.get('chip_time')
                 updated = True
@@ -360,20 +376,48 @@ class ScrapingService:
                 'rank': result_data.get('rank_overall', result_data.get('rank', 0)),
             }
         else:
-            # Timataka data format (existing format)
+            # Timataka data format. Finishers carry no status; non-finishers
+            # come from the separate DNF/DNS/DSQ table with one.
+            raw_status = re.sub(r'[^a-z]', '', str(result_data.get('status') or '').lower())
+            normalized_status = {
+                'dnf': 'dnf',
+                'dns': 'dns',
+                'dsq': 'dq',
+                'dq': 'dq',
+            }.get(raw_status, 'finished')
+
+            finish_time = result_data.get('finish_time', '')
+            chip_time = result_data.get('chip_time')
+            time_behind = result_data.get('time_behind')
+            if normalized_status != 'finished':
+                # Stored like corsa non-finishers: explicit status, zero duration.
+                finish_time = timedelta(0)
+                chip_time = None
+                time_behind = None
+
             return {
                 'name': result_data.get('name', ''),
                 'bib_number': result_data.get('bib', ''),
                 'club': result_data.get('club', ''),
-                'finish_time': result_data.get('finish_time', ''),
-                'chip_time': result_data.get('chip_time'),
-                'time_behind': result_data.get('time_behind'),
-                'status': 'finished',
+                'finish_time': finish_time,
+                'chip_time': chip_time,
+                'time_behind': time_behind,
+                'status': normalized_status,
                 'gender': '',  # Timataka handles gender separately
                 'year': result_data.get('year'),
                 'rank': result_data.get('rank', 0),
             }
     
+    @staticmethod
+    def _has_duration(value) -> bool:
+        """True when a normalized time (timedelta or clock string) is above zero."""
+        if not value:
+            return False
+        if isinstance(value, timedelta):
+            return value > timedelta(0)
+        parsed = parse_duration(str(value))
+        return parsed is not None and parsed > timedelta(0)
+
     @staticmethod
     def _normalize_runner_name(name: str) -> str:
         return re.sub(r'\s+', ' ', (name or '')).strip()

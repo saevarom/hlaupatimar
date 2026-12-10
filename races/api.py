@@ -1469,8 +1469,11 @@ def list_race_results_table(
         ).select_related("canonical_runner")
     }
 
+    # Finishers sort first, so a row's index is its finishing place. Rows
+    # with any other status (DNF/DNS/DQ) follow them and get no place.
     rows = []
-    for position, result in enumerate(page_results, start=offset + 1):
+    for index, result in enumerate(page_results, start=offset + 1):
+        position = index if result.status == 'finished' else None
         runner = result.runner
         canonical_runner = alias_map.get(runner.id) if runner else None
         display_runner = canonical_runner or runner

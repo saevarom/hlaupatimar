@@ -64,7 +64,8 @@ class RunnerDetailSchema(Schema):
 class RaceResultRowSchema(Schema):
     id: int
     race_id: int
-    position: int
+    # Finishing place; None for non-finishers (DNF/DNS/DQ).
+    position: Optional[int] = None
     runner_id: Optional[int] = None
     runner_stable_id: Optional[str] = None
     runner_name: str
