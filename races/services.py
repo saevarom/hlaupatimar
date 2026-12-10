@@ -3,6 +3,7 @@ import logging
 import math
 from datetime import datetime, timedelta
 import re
+import unicodedata
 import requests
 from bs4 import BeautifulSoup
 from django.db import transaction
@@ -180,10 +181,29 @@ class ScrapingService:
         # for the same name), so rebinding by runner alone would duplicate
         # the participant. Reuse the existing row for this bib instead.
         existing_by_bib = self._find_existing_result_by_bib(
-            race, normalized_data.get('bib_number', ''), normalized_data['name']
+            race, normalized_data.get('bib_number', ''), normalized_data['name'], normalized_data.get('year')
         )
         if existing_by_bib is not None:
             runner = existing_by_bib.runner
+            if not self._names_equivalent(runner.name, normalized_data['name']):
+                # The source corrected this participant's name. Follow it to
+                # the profile for the new spelling, unless that profile already
+                # has its own row in this race.
+                respelled_runner = self._get_or_create_runner(
+                    normalized_data['name'], normalized_data.get('year'), incoming_gender
+                )
+                if respelled_runner.id != runner.id and not (
+                    Result.objects.filter(race=race, runner=respelled_runner)
+                    .exclude(id=existing_by_bib.id)
+                    .exists()
+                ):
+                    logger.info(
+                        "Result %s (race_id=%s bib=%s) follows corrected name: %s -> %s",
+                        existing_by_bib.id, race.id, existing_by_bib.bib_number, runner.name, respelled_runner.name,
+                    )
+                    existing_by_bib.runner = respelled_runner
+                    existing_by_bib.save(update_fields=['runner', 'updated_at'])
+                    runner = respelled_runner
         else:
             # Get or create runner
             runner = self._get_or_create_runner(
@@ -191,6 +211,21 @@ class ScrapingService:
                 normalized_data.get('year'),
                 incoming_gender
             )
+            # The source can also renumber a participant. The same runner with
+            # the same time under another bib is that participant, not a
+            # namesake, so move the row to the new bib instead of adding one.
+            existing_by_bib = self._find_result_with_changed_bib(
+                race, runner, normalized_data.get('bib_number', ''), normalized_data.get('finish_time')
+            )
+            if existing_by_bib is not None:
+                logger.info(
+                    "Result %s (race_id=%s) changed bib: %s -> %s",
+                    existing_by_bib.id, race.id, existing_by_bib.bib_number, normalized_data.get('bib_number', ''),
+                )
+                existing_by_bib.bib_number = normalized_data.get('bib_number', '')
+                existing_by_bib.save(update_fields=['bib_number', 'updated_at'])
+
+        if existing_by_bib is None:
             # Names are not unique: a second finisher with the same name but a
             # different bib is a different person and needs their own profile.
             runner = self._resolve_distinct_runner_for_bib(
@@ -426,14 +461,83 @@ class ScrapingService:
     def _names_equivalent(cls, a: str, b: str) -> bool:
         return cls._normalize_runner_name(a).casefold() == cls._normalize_runner_name(b).casefold()
 
-    def _find_existing_result_by_bib(self, race: Race, bib_number: str, name: str) -> Optional[Result]:
+    @staticmethod
+    def _folded_name_tokens(name: str) -> List[str]:
+        """Name tokens without case or diacritics, so 'Pétursson' equals 'Petursson'."""
+        folded = (name or '').casefold()
+        for source, target in (('ð', 'd'), ('þ', 'th'), ('æ', 'ae'), ('ø', 'o')):
+            folded = folded.replace(source, target)
+        folded = unicodedata.normalize('NFKD', folded)
+        folded = ''.join(char for char in folded if not unicodedata.combining(char))
+        return re.findall(r'[a-z0-9]+', folded)
+
+    @classmethod
+    def _is_respelling(cls, stored_name: str, stored_year: Optional[int], name: str, year: Optional[int]) -> bool:
+        """
+        True when two names on the same bib are one participant, respelled.
+
+        Sources correct names after the race: diacritics are added, a missing
+        surname is filled in, a typo is fixed. A bib can also be handed to a
+        different person, so anything less than a clear respelling is treated
+        as someone else.
+        """
+        stored = cls._folded_name_tokens(stored_name)
+        incoming = cls._folded_name_tokens(name)
+        if not stored or not incoming:
+            return False
+        if stored == incoming:
+            return True
+
+        years_known = bool(stored_year) and bool(year)
+        if years_known and int(stored_year) != int(year):
+            return False
+
+        shorter, longer = sorted((stored, incoming), key=len)
+        remaining = iter(longer)
+        # Every token of the shorter name appears, in order, in the longer
+        # one; a token may be cut short ('Jóns' for 'Jónsdóttir').
+        is_abbreviation = all(
+            any(candidate.startswith(token) for candidate in remaining) for token in shorter
+        )
+        if is_abbreviation and (years_known or len(shorter) >= 2):
+            return True
+
+        # Same birth year and first name on the same bib: a corrected typo.
+        return years_known and stored[0] == incoming[0]
+
+    def _find_existing_result_by_bib(
+        self, race: Race, bib_number: str, name: str, birth_year: Optional[int] = None
+    ) -> Optional[Result]:
         """Find this participant's existing result row by bib within a race."""
         if not bib_number:
             return None
-        for candidate in Result.objects.filter(race=race, bib_number=bib_number).select_related('runner'):
+        candidates = list(
+            Result.objects.filter(race=race, bib_number=bib_number).select_related('runner').order_by('id')
+        )
+        for candidate in candidates:
             if candidate.runner and self._names_equivalent(candidate.runner.name, name):
                 return candidate
-        return None
+
+        respelled = [
+            candidate for candidate in candidates
+            if candidate.runner
+            and self._is_respelling(candidate.runner.name, candidate.runner.birth_year, name, birth_year)
+        ]
+        return respelled[0] if len(respelled) == 1 else None
+
+    def _find_result_with_changed_bib(
+        self, race: Race, runner: Runner, bib_number: str, finish_time
+    ) -> Optional[Result]:
+        """Find this runner's row under another bib with the same finish time."""
+        if not bib_number or not self._has_duration(finish_time):
+            return None
+        duration = finish_time if isinstance(finish_time, timedelta) else parse_duration(str(finish_time))
+        rows = list(
+            Result.objects.filter(race=race, runner=runner, finish_time=duration)
+            .exclude(bib_number__in=['', bib_number])
+            .order_by('id')[:2]
+        )
+        return rows[0] if len(rows) == 1 else None
 
     def _resolve_distinct_runner_for_bib(
         self,

@@ -528,7 +528,10 @@ class Command(BaseCommand):
     def _show_final_statistics(self):
         """Show final statistics about the processing"""
         total_races = Race.objects.count()
-        races_with_results = Race.objects.filter(results__isnull=False).distinct().count()
+        # Count distinct race ids on the results table. DISTINCT over whole race
+        # rows compares every column, including the cached page HTML, and ran
+        # for minutes on the production database.
+        races_with_results = Result.objects.values('race_id').distinct().count()
         total_results = Result.objects.count()
         
         self.stdout.write(f"\nFinal race results statistics:")
