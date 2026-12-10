@@ -5,7 +5,7 @@ from django.http import Http404
 from django.http import JsonResponse
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import hashlib
 from datetime import date, timedelta
 from django.utils import timezone
@@ -522,6 +522,7 @@ def _build_race_speed_data(
             "speed_index": speed_index,
             "speed_delta_percentage": median_metric.delta_from_peer_median_percentage,
             "speed_rank_percentage": median_metric.faster_than_percentage,
+            "peer_race_ids": [int(row["race_id"]) for row in peer_rows],
         }
 
     return speed_data
@@ -629,14 +630,15 @@ def _paginate_races(
 def _build_series_comparison(
     race: Race,
     gender: Optional[str] = None,
-) -> Optional[RaceComparisonSchema]:
+) -> Tuple[Optional[RaceComparisonSchema], List[int]]:
     """
     Compare a race against the other editions of its series (same race, other years)
-    instead of the generic similar-races cohort. Returns None when the race has no
-    series or too few editions have usable results.
+    instead of the generic similar-races cohort. Returns (None, []) when the race has
+    no series or too few editions have usable results; otherwise the comparison and
+    the ids of the editions it was compared against.
     """
     if not race.series_id:
-        return None
+        return None, []
 
     minimum_finishers = 5
     today = timezone.localdate()
@@ -647,7 +649,7 @@ def _build_series_comparison(
     )
     edition_by_id = {int(edition.id): edition for edition in editions}
     if int(race.id) not in edition_by_id or len(editions) < 2:
-        return None
+        return None, []
 
     results_queryset = Result.objects.filter(
         race_id__in=list(edition_by_id),
@@ -682,11 +684,12 @@ def _build_series_comparison(
         }
 
     current_row = edition_rows.get(int(race.id))
-    peer_rows = [row for edition_id, row in edition_rows.items() if edition_id != int(race.id)]
+    peer_ids = [edition_id for edition_id in edition_rows if edition_id != int(race.id)]
+    peer_rows = [edition_rows[edition_id] for edition_id in peer_ids]
     if not current_row or not peer_rows:
-        return None
+        return None, []
 
-    return RaceComparisonSchema(
+    comparison = RaceComparisonSchema(
         scope="series",
         cohort_label=race.series.name,
         cohort_race_count=len(edition_rows),
@@ -701,6 +704,7 @@ def _build_series_comparison(
             [float(row["median_seconds"]) for row in peer_rows],
         ),
     )
+    return comparison, peer_ids
 
 
 def _build_race_comparison(
@@ -708,18 +712,19 @@ def _build_race_comparison(
     finished_seconds: List[float],
     gender: Optional[str] = None,
     scope: str = "similar",
-) -> Optional[RaceComparisonSchema]:
+) -> Tuple[Optional[RaceComparisonSchema], List[int]]:
+    """Return the comparison and the ids of the peer races it is based on."""
     if not finished_seconds:
-        return None
+        return None, []
 
     if scope == "series":
         return _build_series_comparison(race, gender=gender)
 
     speed_data = _build_race_speed_data([race], gender=gender).get(int(race.id))
     if not speed_data:
-        return None
+        return None, []
 
-    return RaceComparisonSchema(
+    comparison = RaceComparisonSchema(
         scope="similar",
         cohort_label=str(speed_data["cohort_label"]),
         cohort_race_count=int(speed_data["cohort_race_count"]),
@@ -728,6 +733,56 @@ def _build_race_comparison(
         winner=speed_data["winner_metric"],
         median=speed_data["median_metric"],
     )
+    return comparison, list(speed_data["peer_race_ids"])
+
+
+def _average_bucket_percentages(
+    peer_race_ids: List[int],
+    thresholds: List[int],
+    gender: Optional[str] = None,
+) -> Optional[List[float]]:
+    """
+    Share of finishers per time bucket in the average peer race.
+
+    Each race's own distribution is computed first and the shares are then averaged,
+    so a single huge race does not dominate the picture.
+    """
+    if not peer_race_ids or not thresholds:
+        return None
+
+    results_queryset = Result.objects.filter(
+        race_id__in=peer_race_ids,
+        status="finished",
+        finish_time__isnull=False,
+    )
+    normalized_gender = (gender or "").strip().upper()
+    if normalized_gender in {"F", "M"}:
+        results_queryset = results_queryset.filter(runner__gender=normalized_gender)
+
+    # Cumulative "faster than threshold" counts per race, aggregated in the database.
+    under_counts = {
+        f"under_{idx}": Count("id", filter=Q(finish_time__lt=timedelta(minutes=threshold)))
+        for idx, threshold in enumerate(thresholds)
+    }
+    rows = list(
+        results_queryset.order_by()
+        .values("race_id")
+        .annotate(finishers=Count("id"), **under_counts)
+        .filter(finishers__gt=0)
+    )
+    if not rows:
+        return None
+
+    share_sums = [0.0 for _ in range(len(thresholds) + 1)]
+    for row in rows:
+        finishers = int(row["finishers"])
+        cumulative = [int(row[f"under_{idx}"]) for idx in range(len(thresholds))] + [finishers]
+        previous = 0
+        for idx, value in enumerate(cumulative):
+            share_sums[idx] += (value - previous) / finishers
+            previous = value
+
+    return [round(share_sum / len(rows) * 100, 1) for share_sum in share_sums]
 
 
 @router.get("/scrape/supported-types")
@@ -1268,7 +1323,16 @@ def get_race_stats(
         p90=_timedelta_from_seconds(_percentile_seconds(finished_seconds, 0.90)),
     )
 
+    comparison_scope = "series" if (compare_to or "").strip().lower() == "series" else "similar"
+    comparison, peer_race_ids = _build_race_comparison(
+        race=race,
+        finished_seconds=finished_seconds,
+        gender=gender,
+        scope=comparison_scope,
+    )
+
     thresholds = _sub_x_thresholds_for_race(race)
+    average_percentages = _average_bucket_percentages(peer_race_ids, thresholds, gender=gender)
     bucket_counts = [0 for _ in range(len(thresholds) + 1)]
     for seconds in finished_seconds:
         minutes = seconds / 60.0
@@ -1288,6 +1352,7 @@ def get_race_stats(
                 label=_bucket_label(lower, upper),
                 count=count,
                 percentage=round((count / len(finished_seconds) * 100), 1) if finished_seconds else 0.0,
+                average_percentage=average_percentages[idx] if average_percentages else None,
             )
         )
 
@@ -1400,14 +1465,6 @@ def get_race_stats(
             row.average_time.total_seconds() if row.average_time else float("inf"),
             row.club.casefold(),
         )
-    )
-
-    comparison_scope = "series" if (compare_to or "").strip().lower() == "series" else "similar"
-    comparison = _build_race_comparison(
-        race=race,
-        finished_seconds=finished_seconds,
-        gender=gender,
-        scope=comparison_scope,
     )
 
     return RaceStatsSchema(
